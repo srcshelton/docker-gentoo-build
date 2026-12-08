@@ -4,4 +4,12 @@ sys-devel/binutils	-cet
 sys-devel/gcc		-cet -default-stack-clash-protection -default-znow -pie
 sys-libs/glibc		-cet
 
+# Matt Turner <mattst88@gentoo.org> (2024-02-01)
+# Reverse dependencies are not ready for media-libs/mesa to not provide OpenGL.
+#media-libs/mesa opengl
+#
+# Update: For app-ml/ollama usage, we need mesa but don't want OpenGL
+#
+media-libs/mesa		-opengl
+
 # vi: set nowrap syntax=gentoo-package-use sw=8 ts=8:

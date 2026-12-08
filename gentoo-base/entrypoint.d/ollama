@@ -1,0 +1,18 @@
+#! /bin/sh
+
+set -eu
+
+: "${PN:="ollama"}"
+: "${RC_SVCNAME:="${PN}"}"
+: "${container_dir_run:="/var/run/${PN}"}"
+: "${container_svc_pid:="${container_dir_run}/${RC_SVCNAME}.pid"}"
+
+[ -n "${service_cmd}" ]
+
+mkdir -p "${container_dir_run}"
+echo "${$}" > "${container_svc_pid}"
+
+print "Running service '${service_cmd}'${*+ with parameters '${*}'} ..."
+exec "${service_cmd}" ${@+"${@}"}
+
+# vi: set syntax=sh:

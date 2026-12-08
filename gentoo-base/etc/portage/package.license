@@ -254,6 +254,11 @@ dev-libs/geoip				 MaxMind2
 dev-libs/cyrus-sasl			 BSD-with-attribution
 mail-mta/postfix			 EPL-2.0 IBM
 
+# required by service app-ml/ollama
+dev-util/spirv-llvm-translator		 UoI-NCSA
+llvm-runtimes/libclc			 Apache-2.0-with-LLVM-exceptions
+media-libs/mesa				 SGI-B-2.0
+
 # required by service net-analyzer/gvmd
 app-text/texlive-core			 LPPL-1.3c TeX
 dev-db/postgresql			 POSTGRESQL

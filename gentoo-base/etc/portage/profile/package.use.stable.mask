@@ -1,0 +1,9 @@
+# Sam James <sam@gentoo.org> (2025-11-30)
+# sci-libs/blis does not have stable keywords
+#sci-libs/flexiblas blis
+#
+# Update: But we might choose to unmask it, then this becomes unhelpful!
+#
+sci-libs/flexiblas -blis
+
+# vi: set nowrap syntax=gentoo-package-use sw=8 ts=8:

@@ -1,0 +1,24 @@
+
+#[binary  r  U ~] sci-ml/ggml-1.0.0-1:0/1::srcshelton [0.29.0:0/0.29.0::srcshelton] USE="blas dl flexiblas icd-mesa%* lto native%* openmp tools vulkan -cpu_flags_riscv_rvv% -cpudetection (-cuda) -icd-amdgpu-pro% -icd-amdvlk% -icd-nvidia% (-mkl) (-rocm) -test (-minimal%*)" AMDGPU_TARGETS="-gfx90a -gfx803 -gfx900 -gfx906 -gfx908 -gfx940 -gfx941 -gfx942 -gfx950 -gfx1010 -gfx1011 -gfx1012 -gfx1030 -gfx1031 -gfx1100 -gfx1101 -gfx1102 -gfx1103 -gfx1150 -gfx1151 -gfx1200 -gfx1201" CPU_FLAGS_ARM="asimddp asimdhp i8mm sve sve2 (v8) (-fphp%) (-sme%) (-svei8mm%) (-v9%)" 8620 KiB
+#[binary  rR   ~] app-ml/ollama-0.40.16-r1-2::srcshelton  USE="vulkan -debug (-systemd)" 30410 KiB
+
+*/*					-X blas flexiblas llvm-libunwind openblas spirv system-blas vulkan zstd  # clang llvm opencl openmp unwind
+#*/*					 LLVM_SLOT: 22
+#*/*					 llvm_slot_22
+*/*					 LLVM_TARGETS: SPIRV
+*/*					 llvm_targets_SPIRV
+
+app-arch/xz-utils			 static-libs
+app-ml/ollama				-debug
+llvm-runtimes/clang-unwindlib-config	 default-compiler-rt
+llvm-runtimes/libunwind			 static-libs
+media-libs/mesa				-llvm -opengl -proprietary-codecs -X
+sci-libs/blis				-openmp pthread
+sci-libs/flexiblas			-openmp blis
+sci-libs/lapack				-lapacke deprecated
+sci-libs/openblas			-openmp pthread
+sci-ml/ggml				-cpudetection dl icd-mesa lto minimal native openmp tools
+sys-devel/gcc				 fortran graphite openmp
+sys-libs/libunwind			 static-libs
+
+# vi: set nowrap syntax=gentoo-package-use sw=8 ts=8:
