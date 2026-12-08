@@ -1,0 +1,8 @@
+
+#							~amd64 ~arm ~arm64 ~x86
+~sci-libs/mkl-2026.1.0.236				~amd64
+~sci-ml/ggml-0.29.0					~amd64      ~arm64
+
+~app-ml/ollama-0.40.16					~amd64      ~arm64
+
+# vi: set syntax=gentoo-package-keywords:
