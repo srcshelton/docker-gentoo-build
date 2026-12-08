@@ -319,6 +319,14 @@ configure_pkgdir_seed() {
 	unset cps_seed cps_relative
 }  # configure_pkgdir_seed
 
+portage_can_write_directory() {
+	# shellcheck disable=SC2016 # Expanded by the child shell.
+	runuser -u portage -- /bin/sh -c '
+			probe="$( mktemp "${1%/}/.portage-write-test.XXXXXXXX" )" || exit 1
+			rm -f "${probe}"
+		' sh "${1}" >/dev/null 2>&1
+}  # portage_can_write_directory
+
 get_stage3() {
 	# Extract a given list of get_values from the saved stage3 data...
 	#
@@ -546,6 +554,26 @@ setenv() {
 	unset se_name se_out se_val se_var
 }  # setenv
 
+usex() {
+	usex_var="${1:-}"
+	usex_true="${2:-}"
+	usex_false="${3:-}"
+	usex_value=''
+
+	if [ -z "${usex_var:-}" ]; then
+		printf '%s' "${usex_false:-}"
+	else
+		usex_value="$( eval echo "\${${usex_var}}" )"
+		if [ -n "${usex_value:-}" ]; then
+			printf '%s' "${usex_true:-}"
+		else
+			printf '%s' "${usex_false:-}"
+		fi
+	fi
+
+	unset usex_value usex_false usex_true usex_var
+}  # usex
+
 invalidate_portage_env_cache() {
 	portage_env_cache_root_dirty=1
 	portage_env_cache_target_dirty=1
@@ -564,9 +592,11 @@ portage_envvar_key_allowed() {
 	return 1
 }  # portage_envvar_key_allowed
 
+# N.B. Round-bracket to run in sub-shell...
 validate_portage_env_snapshot() (
 	ves_snapshot="${1:-}"
 	ves_names=''
+
 	[ -n "${ves_snapshot:-}" ] || return 1
 
 	while IFS= read -r ves_line || [ -n "${ves_line:-}" ]; do
@@ -577,17 +607,20 @@ validate_portage_env_snapshot() (
 			grep -Eq -- '^[A-Za-z_][A-Za-z0-9_]*$' || return 1
 		portage_envvar_key_allowed "${ves_name}" || return 1
 		case " ${ves_names} " in
-			*" ${ves_name} "*)	return 1 ;;
+			*" ${ves_name} "*)
+				return 1 ;;
 		esac
 		ves_names="${ves_names:+"${ves_names} "}${ves_name}"
-	done <<EOF
-${ves_snapshot}
-EOF
+	done <<-EOF
+		${ves_snapshot}
+	EOF
 
 	for ves_name in ${portage_envvar_keys}; do
 		case " ${ves_names} " in
-			*" ${ves_name} "*)	: ;;
-			*)			return 1 ;;
+			*" ${ves_name} "*)
+				: ;;
+			*)
+				return 1 ;;
 		esac
 	done
 	for ves_name in ${ves_names}; do
@@ -699,9 +732,12 @@ ensure_portage_env_cache() {
 	unset epec_scope
 }  # ensure_portage_env_cache
 
+# N.B. Round-bracket to run in sub-shell...
 get_portage_envvar() (
 	gpe_key="${1:-}"
+
 	[ -n "${gpe_key:-}" ] && [ -z "${2:-}" ] || return 1
+
 	portage_envvar_key_allowed "${gpe_key}" || {
 		warn "Refusing unrecognised Portage environment key '${gpe_key}'"
 		return 1
@@ -716,8 +752,10 @@ get_portage_envvar() (
 		gpe_snapshot="${portage_env_cache_target}"
 	fi
 	eval "${gpe_snapshot}" || return 1
+
 	eval "gpe_set=\${${gpe_key}+x}"
 	[ "${gpe_set:-}" = x ] || return 1
+
 	eval "printf '%s\n' \"\${${gpe_key}}\""
 )  # get_portage_envvar
 
@@ -2258,14 +2296,6 @@ if ! [ -s "${PKGDIR}"/Packages ] || ! [ -d "${PKGDIR}"/virtual ]; then
 		"cache appears uninitialised or invalid"
 fi
 
-portage_can_write_directory() {
-	# shellcheck disable=SC2016 # Expanded by the child shell.
-	runuser -u portage -- /bin/sh -c '
-		probe="$( mktemp "${1%/}/.portage-write-test.XXXXXXXX" )" || exit 1
-		rm -f "${probe}"
-	' sh "${1}" >/dev/null 2>&1
-}
-
 env | grep -F -- 'DIR=' | cut -d'=' -f 2- | while read -r d; do
 	# Inherited environment values are appearing quoted, which is non-standard
 	d="${d#'"'}" ; d="${d%'"'}"
@@ -2650,7 +2680,7 @@ then
 						"${spre_targets}"
 				)"
 			unset spre_target spre_targets
-		}
+		}  # set_python_rebuild_environment
 
 		set_python_rebuild_environment "${python_default_targets}"
 
@@ -2816,23 +2846,7 @@ output " * Building 'sys-apps/portage' package for stage3 (in case of" \
 	do_emerge --single-defaults 'sys-apps/portage'
 )
 
-usex() {
-	usex_var="${1:-}"
-	usex_true="${2:-}"
-	usex_false="${3:-}"
-
-	if [ -z "${usex_var:-}" ]; then
-		printf '%s' "${usex_false:-}"
-	else
-		usex_value="$( eval echo "\${${usex_var}}" )"
-		if [ -n "${usex_value:-}" ]; then
-			printf '%s' "${usex_true:-}"
-		else
-			printf '%s' "${usex_false:-}"
-		fi
-	fi
-	unset usex_value usex_false usex_true usex_var
-}  # usex
+do_emerge --unmerge-defaults 'virtual/perl-*' || :
 
 # We need to leave the system in a similar state to before we started, so build
 # ithreads packages first, then reinstall the previous packages without
