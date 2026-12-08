@@ -114,6 +114,7 @@ services=(
 	metalog
 	named
 	netdata
+	ollama
 	opendkim
 	opendmarc
 	openntpd
@@ -140,28 +141,28 @@ services=(
 	spampd
 	subversion
 	syslog-ng
-	unifi
-	unifi75
-	unifi80
-	unifi81
-	unifi82
-	unifi83
-	unifi84
-	unifi85
-	unifi86
-	unifi90
-	unifi91
-	unifi92
-	unifi93
-	unifi94
-	unifi95
-	unifi100
-	unifi101
-	unifi102
-	unifi103
-	unifi104
-	unifi105
-	unifi106
+	#unifi
+	#unifi75
+	#unifi80
+	#unifi81
+	#unifi82
+	#unifi83
+	#unifi84
+	#unifi85
+	#unifi86
+	#unifi90
+	#unifi91
+	#unifi92
+	#unifi93
+	#unifi94
+	#unifi95
+	#unifi100
+	#unifi101
+	#unifi102
+	#unifi103
+	#unifi104
+	#unifi105
+	#unifi106
 	vim
 	watchdog
 	xmrig
@@ -592,6 +593,8 @@ case "${service:-}" in
 	ntpd|openntpd)
 		#service='>=net-misc/openntpd-6.8_p1::container' ;;  # turns out, it's broken :(
 		service='net-misc/openntpd::container' ;;
+	ollama)
+		service='>=app-ml/ollama-0.40.0' ;;
 	opendkim)
 		service='>=mail-filter/opendkim-2.10.3-r3' ;;
 	opendmarc)
@@ -1101,7 +1104,7 @@ case "${package_name}" in
 		# portage sometimes struggles to resolve apparently obvious
 		# dependencies :(
 		#
-		pre_use='-timezone-tools fortran'
+		pre_use='fortran'
 		pre_pkgs+=' sys-libs/glibc sys-devel/gcc'
 		with_use+=' fortran ncurses unicode zlib'
 		extra_pkgs+=' dev-lang/python dev-libs/libpcre2 sys-libs/glibc'
@@ -1127,6 +1130,18 @@ case "${package_name}" in
 		container_cmd='/usr/sbin/netdata'
 		container_cwd='/var/lib/netdata'
 		etcdir='netdata'
+		;;
+	*.ollama)
+		output "Setting build variables for package 'ollama' ..."
+		pre_pkgs='sys-devel/gcc'
+		pre_pkgs+=' acct-group/render acct-group/ollama acct-user/ollama'
+		extra_pkgs="app-misc/pax-utils sys-devel/binutils"  # for lddtree, readelf
+
+		ports='11434/tcp'
+		user='ollama'
+		group='ollama'
+		container_cmd='/usr/bin/ollama'
+		#etcdir='ollama'
 		;;
 	*.opendkim)
 		output "Setting build variables for package 'opendkim' ..."
@@ -1541,6 +1556,7 @@ pre_use="${use_cpu_flags}${pre_use:+" ${pre_use}"}"
 with_use="${use_cpu_flags}${with_use:+" ${with_use}"}"
 
 # If OpenMP is enabled, then utilities such as /bin/login require libgomp.
+#
 # FIXME: At this point, this logic should be removed and sys-devel/gcc force-
 #        enabled at all times...
 #
@@ -1729,7 +1745,16 @@ case " ${pre_pkgs} " in
 esac
 unset pkg
 
-pre_pkgs="${pre_pkgs:+"${pre_pkgs} "}sys-apps/baselayout"
+pre_pkgs="${pre_pkgs:+"${pre_pkgs} "}sys-apps/baselayout sys-libs/glibc sys-libs/timezone-data"
+case " ${pre_use:-} " in
+	*' -timezone-tools '*)
+		print "pre_use flag '-timezone-tools' is already set by default"
+		;;
+	*' timezone-tools '*)
+		warn "pre_use flag 'timezone-tools' will be removed"
+		;;
+esac
+pre_use="$( replace_flags '-timezone-tools' 'tools' -- "${pre_use:-}" )"
 
 # Ensure we have a shell...
 extra_pkgs="${extra_pkgs:+"${extra_pkgs/app-alternatives\/sh} "}app-alternatives/sh sys-apps/busybox"
@@ -2075,16 +2100,36 @@ fi
 
 # package.use.force & package.use.mask
 #
-docker_extra_mounts+=( # <- Syntax
-		$( add_mount --print \
-				'%base%/etc/portage/profile/package.use.force' \
-				'/etc/portage/.profile.override/package.use.force' 
-			)
-		$( add_mount --print \
-				'%base%/etc/portage/profile/package.use.mask' \
-				'/etc/portage/.profile.override/package.use.mask'
-			)
-	) || :
+if [[ -s /etc/portage/profile/package.use.force ]]; then
+	docker_extra_mounts+=( # <- Syntax
+			$( add_mount --print \
+					'/etc/portage/profile/package.use.force' \
+					'/etc/portage/.profile.override/package.use.force'
+				)
+		) || :
+else
+	docker_extra_mounts+=( # <- Syntax
+			$( add_mount --print \
+					'%base%/etc/portage/profile/package.use.force' \
+					'/etc/portage/.profile.override/package.use.force'
+				)
+		) || :
+fi
+if [[ -s /etc/portage/profile/package.use.mask ]]; then
+	docker_extra_mounts+=( # <- Syntax
+			$( add_mount --print \
+					'/etc/portage/profile/package.use.mask' \
+					'/etc/portage/.profile.override/package.use.mask'
+				)
+		) || :
+else
+	docker_extra_mounts+=( # <- Syntax
+			$( add_mount --print \
+					'%base%/etc/portage/profile/package.use.mask' \
+					'/etc/portage/.profile.override/package.use.mask'
+				)
+		) || :
+fi
 if [[ -d '/var/lib/portage/eclass/linux-info' ]]; then
 	docker_extra_mounts+=(
 		$( add_mount --dir --no-ro --print \
@@ -2134,12 +2179,12 @@ else
 	output >&2
 
 	trap '' INT
-	set -x
+	#set -x
 	{ docker container stop "${container_prefix}.${container_name}" \
 		2>&1 >/dev/null || : ; } | grep -Fv -- 'no such container' || :
 	{ docker container rm --volumes "${container_prefix}.${container_name}" \
 		2>&1 >/dev/null || : ; } | grep -Fv -- 'no such container' || :
-	set +x
+	#set +x
 	trap - INT
 
 	# Remove glibc dependencies on gzip, grep, awk...
@@ -2223,10 +2268,10 @@ fi
 unset images
 
 trap '' INT
-set -x
+#set -x
 { docker container rm --volumes "${container_prefix}.${container_name}" \
 	2>&1 >/dev/null || : ; } | grep -Fv -- 'no such container' || :
-set +x
+#set +x
 trap - INT
 
 cd "${base_dir}" || die "chdir() to '${base_dir}' failed: ${?}"
