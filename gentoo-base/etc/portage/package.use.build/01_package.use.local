@@ -62,6 +62,7 @@
 #  Mips MSP430 NVPTX PowerPC RISCV Sparc SPIRV SystemZ VE WebAssembly X86 XCore
 #  Xtensa
 #
+*/*					-llvm_targets_SPIRV -llvm_targets_WebAssembly
 #*/*					 LLVM_TARGETS: AArch64
 #*/*					 LLVM_TARGETS: ARM
 #*/*					 LLVM_TARGETS: X86
