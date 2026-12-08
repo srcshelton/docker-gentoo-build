@@ -125,7 +125,8 @@ services=(
 	#php81
 	php82
 	php83
-	#php84
+	php84
+	php85
 	pinfo
 	postfix
 	postgrey
@@ -610,8 +611,10 @@ case "${service:-}" in
 		service='=dev-lang/php-8.2*' ;;
 	php83)
 		service='=dev-lang/php-8.3*' ;;
-	#php84)
-	#	service='=dev-lang/php-8.4*' ;;
+	php84)
+		service='=dev-lang/php-8.4*' ;;
+	php85)
+		service='=dev-lang/php-8.5*' ;;
 	pinfo|info)
 		# Launcher loads running services' /usr/share/info volumes
 		service='app-text/pinfo' ;;
@@ -815,7 +818,7 @@ else
 			;;
 		*)
 			# FIXME: Hard-coded
-			php_targets='php_targets_php8-3'
+			php_targets='php_targets_php8-5'
 			;;
 	esac
 fi
@@ -1059,7 +1062,7 @@ case "${package_name}" in
 		;;
 	*.memcached)
 		output "Setting build variables for package 'memcached' ..."
-		pre_pkgs='acct-group/hugetlb acct-group/memcached acct-user/memcached'
+		pre_pkgs='acct-group/memcached acct-user/memcached'
 
 		container_cmd='/usr/bin/memcached'
 		;;
@@ -1077,7 +1080,6 @@ case "${package_name}" in
 		pre_pkgs+=' acct-group/crontab'
 		pre_pkgs+=' acct-group/dhcp acct-user/dhcp'
 		pre_pkgs+=' acct-group/dovecot acct-group/dovenull acct-user/dovecot'
-		pre_pkgs+=' acct-group/hugetlb'
 		pre_pkgs+=' acct-group/ldap acct-user/ldap'
 		pre_pkgs+=' acct-group/mail acct-user/mail'
 		pre_pkgs+=' acct-group/mysql acct-user/mysql'
@@ -1202,7 +1204,7 @@ case "${package_name}" in
 		output "Setting build variables for package 'php' ..."
 		# eselect-php-0.9.6+ required for ROOT support
 		pre_pkgs='media-gfx/imagemagick sys-apps/help2man sys-devel/gcc >=app-eselect/eselect-php-0.9.6'
-		pre_pkgs+=' acct-group/lighttpd acct-user/lighttpd acct-group/nobody acct-group/mail'
+		pre_pkgs+=' acct-group/hugetlb acct-group/lighttpd acct-user/lighttpd acct-group/nobody acct-group/mail'
 		# Gentoo no longer provides packages for <php-8.2
 		# (and so blocks <dev-php/pecl-memcache-8.2) ...
 		extra_pkgs='
@@ -1236,7 +1238,6 @@ case "${package_name}" in
 		# mail-filter/maildrop's BDEPEND/DEPEND isn't working :(
 		pre_pkgs='
 			sys-apps/help2man
-			acct-group/hugetlb
 			acct-group/postfix
 			acct-user/dovecot
 			acct-user/dovenull
@@ -1298,7 +1299,8 @@ case "${package_name}" in
 		;;
 	*.redis)
 		output "Setting build variables for package 'redis' ..."
-		pre_pkgs='sys-apps/help2man sys-devel/gcc acct-group/hugetlb acct-group/redis acct-user/redis'
+		pre_pkgs='sys-apps/help2man sys-devel/gcc'
+		pre_pkgs+=' acct-group/redis acct-user/redis'
 
 		ports='6379/tcp 26379/tcp'
 		user='redis'
@@ -1884,7 +1886,8 @@ case "${package_mask_svc_name}-${package_version}" in
 	#php-8.1.*) package_mask_svc_name='php81' ;;
 	php-8.2.*) package_mask_svc_name='php82' ;;
 	php-8.3.*) package_mask_svc_name='php83' ;;
-	#php-8.4.*) package_mask_svc_name='php84' ;;
+	php-8.4.*) package_mask_svc_name='php84' ;;
+	php-8.5.*) package_mask_svc_name='php85' ;;
 esac
 
 # package.unmask
@@ -2012,7 +2015,8 @@ case "${package_use_svc_name}" in
 			#php-8.1.*) package_use_svc_name_extras+=( 'php81' ) ;;
 			php-8.2.*) package_use_svc_name_extras+=( 'php82' ) ;;
 			php-8.3.*) package_use_svc_name_extras+=( 'php83' ) ;;
-			#php-8.4.*) package_use_svc_name_extras+=( 'php84' ) ;;
+			php-8.4.*) package_use_svc_name_extras+=( 'php84' ) ;;
+			php-8.5.*) package_use_svc_name_extras+=( 'php85' ) ;;
 			*)
 				die "Unsupported PHP version '${package_version}'" ;;
 		esac
