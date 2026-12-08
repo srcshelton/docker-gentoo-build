@@ -547,8 +547,10 @@ if [ -z "${__COMMON_VARS_INCLUDED:-}" ]; then
 			# A720: armv9.2-a, "Hunter"
 			# A520: armv9.2-a, "Hayes"
 			use_cpu_arch='arm'
-			use_cpu_flags='edsp neon thumb vfp vfpv3 vfpv4 vfp-d32 aes sha1 sha2 crc32 sm4 asimddp sve sve2 i8mm v4 v5 v6 v7 v8 thumb2' # v9
+			use_cpu_flags='edsp neon thumb vfp vfpv3 vfpv4 vfp-d32 aes sha1 sha2 crc32 sm4 asimddp sve sve2 i8mm v4 v5 v6 v7 v8 thumb2'
+			use_cpu_flags="${use_cpu_flags} asimdhp fphp svei8mm v9"
 			target_cpu='cortex-a720'
+			#cc_target_opts="-march=armv9.2-a+crypto+sha3+sve2-aes+sve2-bitperm+sve2-sha3+sm4+sve2-sm4 -mtune=${target_cpu}"
 			cc_target_opts="-march=armv9.2-a+crypto+sha3+sve2-sha3+sm4+sve2-sm4 -mtune=${target_cpu}"
 			# Unlike gcc, clang/rust don't support heterogeneous systems
 			# and so the best we can do is to optimise for the smallest
@@ -613,12 +615,14 @@ if [ -z "${__COMMON_VARS_INCLUDED:-}" ]; then
 					)" in
 				'0')
 					# "Grace" GH200 (via qemu)
-					use_cpu_flags='edsp neon thumb vfp vfpv3 vfpv4 vfp-d32 aes sha1 sha2 crc32 sm4 asimddp sve i8mm v4 v5 v6 v7 v8 thumb2' # v9
+					use_cpu_flags='edsp neon thumb vfp vfpv3 vfpv4 vfp-d32 aes sha1 sha2 crc32 sm4 asimddp sve i8mm v4 v5 v6 v7 v8 thumb2'
+					use_cpu_flags="${use_cpu_flags} v9"
 					cc_target_opts="-mcpu=${target_cpu}+crypto+sve2-sm4+sve2-aes+sve2-sha3+norng+nomemtag+nopredres"
 					;;
 				'1')
 					# "Graviton 4"
-					use_cpu_flags='edsp neon thumb vfp vfpv3 vfpv4 vfp-d32 aes sha1 sha2 crc32 asimddp sve i8mm v4 v5 v6 v7 v8 thumb2' # v9
+					use_cpu_flags='edsp neon thumb vfp vfpv3 vfpv4 vfp-d32 aes sha1 sha2 crc32 asimddp sve i8mm v4 v5 v6 v7 v8 thumb2'
+					use_cpu_flags="${use_cpu_flags} v9"
 					cc_target_opts="-mcpu=${target_cpu}+crc+sve2-aes+sve2-sha3+nossbs"
 					;;
 			esac
