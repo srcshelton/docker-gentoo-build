@@ -28,12 +28,42 @@ sys-apps/nvme-cli -hugepages
 #         strictly Intel 'cet' only, so this USE flag is currently rather
 #         awkward.
 #
-dev-debug/gdb -cet
-sys-devel/binutils -cet
-sys-devel/binutils-hppa64 -cet
-llvm-core/clang-common -cet
-sys-devel/gcc -cet
-sys-libs/binutils-libs -cet
-sys-libs/glibc -cet
+#         Worse, for sys-libs/glibc 'cet' support is explicitly disabled
+#         if USE='-cet' but is left undefined (e.g. neither
+#         '-mbranch-protection=none' nor '-mbranch-protection=standard' is
+#         added) if USE='cet', whereas for sys-devel/gcc 'cet' must be enabled
+#         to specifically enabled PAC+BTI.
+#
+#         As-of October 2026, 'cet' is a local USE flags referenced by nine
+#         upstream packages, rather than a global USE flag.
+#
+# amd64/x86:
+# Intel Tiger Lake (2020) and later only, AMD has Shadow Stacks since
+# Zen 3 (2020) but lacks IBT (although on Linux the outcome is equivalent)
+#
+#dev-debug/gdb -cet
+#llvm-core/clang-common -cet
+#llvm-runtimes/libunwind -cet
+#media-libs/x265 -cet
+#sys-devel/binutils -cet
+#sys-devel/gcc -cet
+#sys-libs/binutils-libs -cet
+#sys-libs/glibc -cet
+#
+# arm/arm64:
+# PAC from Armv8.3-A, BTI from Armv8.5-A
+#
+#dev-debug/gdb -cet		# Passes --enable-cet, does nothing on arm64
+#llvm-core/clang-common		# Sets -fcf-protection=full, but only on x86-64
+#llvm-runtimes/libunwind	# Breaks
+#media-libs/x265		# Passes -DENABLE_CET to CMake only on amd64
+#sys-devel/binutils		# Passes --enable-cet, does nothing on arm64
+#sys-devel/gcc -cet
+#sys-libs/binutils-libs		# Passes --enable-cet, does nothing on arm64
+#sys-libs/glibc -cet
+#
+# Other:
+#
+#sys-devel/binutils-hppa64 -cet
 
 # vi: set nowrap syntax=gentoo-package-use sw=8 ts=8:
