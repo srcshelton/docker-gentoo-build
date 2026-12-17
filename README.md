@@ -45,91 +45,63 @@ Minimum supported versions are Apple `container` 1.4.1, Podman 3.4.4 on Linux
 18.06.0 with client and server API 1.38.  If Podman uses `crun` as its active
 OCI runtime, `crun` 1.0.0 or later is also required.
 
-Apple `container` 1.4.1 is both the minimum accepted release and the last
-runtime-validation point.  It contains
-[additional upstream security fixes](https://github.com/apple/container/releases/tag/1.4.1).
-The integration handles the nested system-status `paths` object introduced by
-1.4.1.  The [1.5.0 changes](https://github.com/apple/container/compare/1.4.1...1.5.0)
-have been source-audited: the build, export, lifecycle and cleanup commands,
-resource options, and JSON fields used here remain compatible.  No script
-changes or higher minimum version are required.  The helper still warns about
-versions newer than 1.4.1 because source review and fixture tests do not replace
-a live build with the newer release.
+### Apple Container
 
-Upgrading to [1.5.0](https://github.com/apple/container/releases/tag/1.5.0)
-provides improvements without additional flags:
+Use [1.8.0 or later](https://github.com/apple/container/releases/tag/1.8.0)
+for security fixes, particularly malformed EXT4 handling, possible memory
+disclosure during export, forwarded socket permissions and cluster credentials.
+The minimum is **1.4.1**. The latest source-reviewed and runtime-validated
+release is **1.8.0**. Lifecycle commands and `--diagnose` distinguish releases
+reviewed only in source from newer, unreviewed versions.
 
-- Build contexts beneath symlinked directories no longer lose directory
-  contents.  This is relevant to snapshot builds under macOS temporary paths.
-- Empty image entrypoints are handled correctly, and socket-forwarding
-  connections are cleaned up when clients disconnect.
-- The bundled Containerization update fixes
-  [hard-link handling during image unpacking](https://github.com/apple/containerization/pull/928),
-  [oversized blob downloads](https://github.com/apple/containerization/pull/932),
-  [zstd temporary-disk consumption](https://github.com/apple/containerization/pull/931),
-  [corrupt-layer hangs](https://github.com/apple/containerization/pull/927), and
-  [socket-forwarding/exec stalls](https://github.com/apple/containerization/pull/933).
-  The disk-saving benefit of streaming zstd decompression applies to images
-  with zstd layers; no compression change is needed for our exported tar files.
+Live Apple Silicon checks covered the pinned Gentoo build through `init`,
+image discovery, bind mounts, exit status, IPv4 and DNS, manual cleanup and
+export/rebuild with preserved environment and provenance. This did not
+rebuild the full Portage package set.
 
-After upgrading, plan a service restart using
-`./tools/apple-container.sh --restart` so subsequent containers use the updated
-runtime.  This interrupts running workloads; `--reset` is not required.  An
-explicitly configured older `vminit.image` overrides the new default and needs
-separate review.
+Install the full distribution including the build plugins. Plan a service
+restart after upgrading when workloads are idle; no reset, kernel replacement
+or volume migration is needed.
 
-The removed experimental `k8s start` command is not used here.  In 1.5.0 there
-is no `commit` command; see the 1.6.0 qualification below.  Containerization
-filesystem statistics and runc/seccomp support are not exposed through these
-releases' `container` CLI.  Builder CPU/memory options and VM resource overhead
-remain unchanged; the updates do not justify reducing existing allocations.
+- [1.6.1](https://github.com/apple/container/releases/tag/1.6.1) fixes signal
+  forwarding. Snapshots still use export and rebuild: native commit cannot
+  apply our parent environment, entrypoint, command and provenance overrides.
+- [1.7.1](https://github.com/apple/container/releases/tag/1.7.1) fixes newer
+  BuildKit connections and incomplete build contexts. DNS defaults can be set
+  under `[container.dns]` in Apple's `config.toml`. Machine-readable stats
+  include `cpuUtilization`. Time Machine excludes image snapshots and container
+  filesystems; back up important data separately.
+- 1.8.0 enables ordered journaling for newly created named volumes. Its
+  [image list](https://github.com/apple/container/pull/2647) can skip unreadable
+  images and still succeed. Inventory and prune commands reject these results;
+  investigate the reported image before retrying. Container list filters now
+  accept `label=KEY` or `label=KEY=VALUE` on 1.8.0 and later.
 
-### Apple Container 1.6.0
+Startup, builds and snapshots use Apple's `[build]` configuration. The
+qualified host used **2 CPUs, 2 GiB, debug off**. The old helper's 4 CPUs
+and 8 GiB are no longer forced. For consistent overrides, export
+`CONTAINER_BUILDER_CPUS` and `CONTAINER_BUILDER_MEMORY` before **both**
+startup and builds. Helper flags `--cpus` and `--memory` apply only to that
+invocation. `--start` leaves a running builder alone and reports its actual
+settings. Changing resources
+or debug settings can recreate the builder, interrupt active builds and
+discard its internal cache. This includes the first non-debug build after
+upgrading an older, always-debug builder.
+Apple's [builder reuse check](https://github.com/apple/container/blob/1.8.0/Sources/ContainerBuild/Builder%2BStart.swift#L92-L138)
+also compares the presence of `NO_COLOR` and the value of `BUILDKIT_COLORS`.
+We pass both through unchanged to respect output preferences. Keep them
+consistent between shells running startup and builds, including automation.
 
-The [1.6.0 source changes](https://github.com/apple/container/compare/1.5.0...1.6.0)
-have been reviewed against the commands and JSON fields used here.  The minimum
-remains 1.4.1, and 1.6.0 is covered by version-acceptance fixtures, not a live
-1.6.0 build.  The helper's runtime-validation marker therefore remains 1.4.1.
+[Builder debug](https://github.com/apple/container/pull/2621) is opt-in in
+1.8.0 and exposes **unauthenticated profiling and debug endpoints**. Review
+any existing `[build]` setting `debug = true`; these scripts never edit TOML.
+Apple combines the flag and TOML setting with logical OR. On 1.8.0 and later,
+an explicit opt-out (`CONTAINER_BUILDER_DEBUG=0` or helper `--no-debug`)
+therefore rejects conflicting TOML before a build, startup or restart.
 
-- `build` and `builder` are now CLI plugins, but their command names and options
-  remain compatible.  Install the complete distribution, including both
-  plugins, rather than copying only the `container` executable.  Plugin
-  discovery needs running system services, so a failed `builder --help` while
-  the system is stopped is not evidence of a missing installation.  The helper
-  places debug flags after the builder subcommand so they reach the plugin;
-  non-empty `CONTAINER_DEBUG` is also forwarded as an explicit flag.
-- Native [`container commit`](https://github.com/apple/container/blob/1.6.0/Sources/ContainerCommands/Container/ContainerCommit.swift)
-  is available, but is not a drop-in snapshot replacement.  Its
-  [image metadata](https://github.com/apple/container/blob/1.6.0/Sources/ContainerCommands/Image/OCIImageArchive.swift)
-  preserves the container's effective executable, arguments, environment, user
-  and working directory, with no Docker-style `--change` overrides.  Our helper
-  deliberately copies parent-image environment, resets root variables and the
-  entrypoint/command, and records new provenance labels.  Keep export/rebuild
-  snapshots until native commit can preserve that contract.  Native commit
-  also exports the whole rootfs into one layer; it is not an incremental-layer
-  or copy-on-write optimisation.
-- Build-context `read`/`info` now reject absolute-target symlinks, even when the
-  target is inside the context.  Relative links confined to the context remain
-  valid; normal `walk` transfers are unchanged.  Tracked build inputs contain
-  no symlinks, but locally added links should be checked if a build fails.
-- `image list` can return valid partial JSON **and a non-zero status** when an
-  image record is unreadable.  Our checked JSON paths still fail closed rather
-  than mistaking that partial list for a complete inventory.  Repair the image
-  store instead of suppressing this status.
-- DNS aliases, including subtree aliases, can be set with repeatable
-  `alias=NAME` properties on `--network`.  These may help service deployments;
-  they are not needed for package builds.  Use Apple's network syntax explicitly
-  on 1.6.0 or later; Docker's `--network-alias` is not translated here.
-
-Upgrading also fixes sandboxed `system status` false negatives, sparse OCI
-image imports, and missing/initially empty container logs.  Builder shim
-0.13.2 and Containerization 0.52.1 are selected by the new upstream defaults.
-The runtime update fixes registry authentication without a `service` challenge
-parameter, verifies registry content digests, and corrects EXT4 image layout
-edge cases.  These improvements need no new flags.  Cloud Hypervisor direct-I/O
-and virtiofsd tuning additions are not applicable to this macOS Virtualization
-backend, and the new detailed library network statistics are not exposed by
-the CLI's statistics payload.
+Helper `--debug` and `CONTAINER_DEBUG` are for CLI logging only. For intentional
+builder debugging, export `CONTAINER_BUILDER_DEBUG=1` consistently, or use
+`--builder-debug` for a single helper invocation.
 
 ## Continuous integration
 
@@ -236,12 +208,11 @@ eval "${EDITOR} local.sh make.conf"
 
   With 1.4.1 or later, `./tools/apple-container.sh --clean` reclaims unused
   space from the root filesystem and writable named volumes of every running
-  container.  It does not remove containers, images, or volumes, and does not
-  stop the container system.
-
-  Startup and automatic engine selection check service/builder status, not
-  network connectivity.  A successful restart does not establish that guest
-  DNS, outbound connections, or published ports work.
+  container. From 1.8.0 Apple also trims these automatically every hour.
+  Manual cleanup retries brief contention, then reports failure if still busy.
+  It does not delete containers, images or volumes. Startup checks service
+  and builder status, not guest connectivity. A destructive `--reset` is not
+  a networking remedy.
 
   To diagnose an **existing running container**, use its name and, optionally,
   a TCP port on which its service should listen:
@@ -255,8 +226,7 @@ eval "${EDITOR} local.sh make.conf"
   and host/guest outbound TCP separately.  The service port is the port
   **inside the container**, not a published host port.  A service bound only
   to a specific address may intentionally fail either the loopback or direct
-  address check.  TCP success establishes a connection, not application health.
-  IPv6 and the separate builder VM are not tested.
+  address check.
 
   For an HTTP(S) service, optionally test its published host endpoint too:
 
@@ -270,38 +240,33 @@ eval "${EDITOR} local.sh make.conf"
   complete with a 2xx response within the probe timeout; redirects and other
   HTTP statuses fail.  The response body is discarded without content checks.
   Proxy environment variables and curl configuration files are ignored, and
-  HTTPS certificates are verified normally.  This tests the supplied endpoint;
-  it does not automatically verify which container owns it.  Without this
-  option, published-port forwarding remains untested and does not affect the
-  diagnostic exit status.
+  HTTPS certificates are verified normally.
 
   Each command is bounded by `--probe-timeout SECONDS` (default 10; range
   2–300).  The default DNS name is `distfiles.gentoo.org`; the outbound probe
   opens TCP connections to `1.1.1.1:443` independently of DNS.  Override these
-  with `--probe-dns NAME --probe-address IPV4 --probe-port PORT` to use endpoints
-  appropriate to your network.  Host `jq`, `route`, `ifconfig` and `nc` are
-  required; guest probes use `/bin/sh` and Python 3.  Missing guest tools or an
-  omitted `--port` produce incomplete results.  Exit codes are 0 for passed
-  checks, 1 for a failure, and 2 for incomplete checks without a failure.
-  Nothing is installed, restarted, or reconfigured.  On timeout the local
-  probe process is killed; guest Python probes also have their own deadlines.
-  Name resolution uses the guest resolver, including hosts files and caches;
-  success does not necessarily mean that a new DNS query reached a server.
+  with `--probe-dns NAME --probe-address IPV4 --probe-port PORT` to use
+  endpoints appropriate to your network.  Host `jq`, `route`, `ifconfig` and
+  `nc` are required; guest probes use `/bin/sh` and Python 3.  Exit codes are 0
+  for passed checks, 1 for a failure, and 2 for incomplete checks without a
+  failure.  Nothing is installed, restarted, or reconfigured.  On timeout the
+  local probe process is killed; guest Python probes also have their own
+  deadlines.  Name resolution uses the guest resolver, including hosts files
+  and caches; success does not necessarily mean that a new DNS query reached a
+  server.
 
   [Upstream issue #1881](https://github.com/apple/container/issues/1881)
   describes VPN-related host routing and guest outbound failures.  A
   [report using 1.4.1](https://github.com/apple/container/issues/1881#issuecomment-5748086051)
   also describes a stale tunnel despite Tailscale reporting itself stopped,
-  and failures persisting after the host route was corrected.  Inspect the
-  actual route/interface and connectivity results rather than relying on VPN
-  status or DNS success alone.  A hung guest exec does not by itself establish
-  a guest networking fault.
+  and failures persisting after the host route was corrected.
 
   [1.5.0 fixes egress loss after localhost DNS changes](https://github.com/apple/container/pull/2256)
   by updating only Container's PF anchor instead of reloading the host's entire
   ruleset.  That fix addresses a specific DNS-management failure, not all
   VPN-related failures described above; the diagnostic and recovery guidance
-  remains applicable.
+  remains applicable. Check routes, DNS and VPN policy before considering
+  a disruptive restart. The helper does not change DNS or VPN settings.
 
   A [further 1.4.1 report](https://github.com/apple/container/issues/1881#issuecomment-5749912618)
   found that connecting NordVPN broke published-port access and guest internet
@@ -309,17 +274,6 @@ eval "${EDITOR} local.sh make.conf"
   setup, Azure VPN alone worked, and disconnecting NordVPN immediately restored
   connectivity without a restart.  These are reported observations, not a
   confirmed diagnosis of the underlying cause or a claim that all VPNs fail.
-
-  Capture diagnostics, resolve or disconnect the interfering VPN/tunnel, then
-  **retest connectivity before restarting anything**.  If failures persist,
-  running the helper with `--restart` is a possible recovery step: an
-  [earlier report](https://github.com/apple/container/issues/1881#issuecomment-4879992099)
-  recovered guest outbound connectivity after disabling the exit node and
-  restarting the system.  Recovery is not guaranteed; the stale-tunnel report
-  did not test that restart in isolation.  Capture diagnostic results before
-  restarting, which interrupts running workloads.  `--clean` only reclaims
-  storage; `--reset` deletes persistent data and is not a demonstrated fix
-  for this networking issue.
 
 - For `podman` or Podman Desktop:
 

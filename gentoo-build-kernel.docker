@@ -1984,9 +1984,7 @@ mkdir -p "${log_dir:="log"}" ||
 	declare -x image="${IMAGE}"
 	unset image_name_and_version
 
-	if ! docker image inspect \
-			"${image_name}:${package_version}" >/dev/null 2>&1
-	then
+	if ! image_is_present "${image_name}:${package_version}"; then
 		(
 			ACCEPT_LICENSE='linux-fw-redistributable no-source-code'
 			declare -a use=()

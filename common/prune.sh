@@ -34,6 +34,10 @@ declare IMAGE='none'
 # shellcheck disable=SC1091
 . ./common/run.sh >/dev/null
 
+# Preflight before removing even the first container.
+if [[ "${_container_engine}" == 'container' ]]; then
+	docker image ls --format json >/dev/null || exit ${?}
+fi
 trap '' INT
 
 remove_buildah_untagged_images() {
@@ -54,27 +58,28 @@ remove_buildah_untagged_images() {
 # Remove images with generated temporary names...
 #
 declare container_name=''
+containers="$( docker container ps --all --format '{{.Names}}' )" || exit ${?}
 while IFS= read -r container_name; do
 	[[ "${container_name}" =~ ^[a-z]+_[a-z]+$ ]] || continue
 	docker container rm --volumes "${container_name}" || :
-done < <( docker container ps --all --format '{{.Names}}' )
+done <<<"${containers}"
 unset container_name
 
 # Remove images classed as 'dangling'...
 #
 declare image_id=''
+dangling="$( docker image ls --quiet --filter 'dangling=true' )" || exit ${?}
 while IFS= read -r image_id; do
 	[[ -z "${image_id}" ]] || docker image rm "${image_id}" || :
-done < <( docker image ls --quiet --filter 'dangling=true' )
+done <<<"${dangling}"
 
 # Try to remove remaining untagged images...
 #
+untagged="$( docker image ls --noheading |
+	awk '$1 == "<none>" && $2 == "<none>" { print $3 }' )" || exit ${?}
 while IFS= read -r image_id; do
 	[[ -z "${image_id}" ]] || docker image rm "${image_id}" || :
-done < <(
-	docker image ls --noheading |
-		awk '$1 == "<none>" && $2 == "<none>" { print $3 }'
-)
+done <<<"${untagged}"
 unset image_id
 
 remove_buildah_untagged_images
@@ -82,18 +87,15 @@ remove_buildah_untagged_images
 # Podman's 'image prune' operation should now be internally recursive...
 #
 declare prune_output=''
-if docker image prune -f; then
-	while prune_output="$( docker image prune -f )" &&
-			[[ -n "${prune_output}" ]]
-	do
-		printf >&2 '%s\n' "${prune_output}"
-		printf '\n'
-		sleep 0.1
-	done
-
-	remove_buildah_untagged_images
-fi
-
+docker image prune -f || exit ${?}
+while true; do
+	prune_output="$( docker image prune -f )" || exit ${?}
+	[[ -n "${prune_output}" ]] || break
+	printf >&2 '%s\n' "${prune_output}"
+	printf '\n'
+	sleep 0.1
+done
+remove_buildah_untagged_images
 trap - INT
 
 unset -f remove_buildah_untagged_images

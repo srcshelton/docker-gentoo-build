@@ -41,9 +41,12 @@ _container_engine_image_created() (
 	_engine_created=''
 
 	if [ "${_engine_type}" = 'container' ]; then
+		_engine_inspect="$(
+			apple_image_inspect "${_engine_path}" "${_engine_image}" optional
+		)" || exit 1
+		[ -n "${_engine_inspect}" ] || exit 1
 		_engine_created="$(
-			container_engine_run "${_engine_path}" image inspect \
-					"${_engine_image}" 2>/dev/null |
+			printf '%s\n' "${_engine_inspect}" |
 				jq -r '
 					[
 						if type == "array" then .[] else . end |
@@ -164,8 +167,9 @@ _container_engine_probe() (
 				printf "The 'container' system is not running\n"
 				exit 0
 			fi
-			if ! container_engine_run "${_engine_path}" builder status --quiet \
-					>/dev/null 2>&1
+			if ! _engine_builder="$(
+				container_engine_run "${_engine_path}" builder status --quiet 2>/dev/null
+			)" || [ "${_engine_builder}" != 'buildkit' ]
 			then
 				printf "The 'container' builder is not running\n"
 				exit 0
@@ -413,6 +417,7 @@ then
 	fi
 	_container_engine_selected=${_CONTAINER_ENGINE_RESOLVED_TYPE}
 	_container_engine_selected_path=${_CONTAINER_ENGINE_RESOLVED_PATH}
+	_container_engine_version="${_container_engine_probe_version}"
 elif [ "${_container_engine_requested}" != 'auto' ]; then
 	case "${_container_engine_requested}" in
 		container|podman|docker)
@@ -462,6 +467,7 @@ elif [ "${_container_engine_requested}" != 'auto' ]; then
 	if [ "${_container_engine_probe_status}" = 'OK' ]; then
 		_container_engine_selected=${_container_engine_requested_type}
 		_container_engine_selected_path=${_container_engine_requested_path}
+		_container_engine_version="${_container_engine_probe_version}"
 	elif [ $(( _container_engine_requested_is_path )) -eq 0 ]; then
 		# An explicit keyword never falls back, but reporting one usable
 		# alternative makes the failure actionable.  An explicit path performs
@@ -567,6 +573,7 @@ else
 		if [ $(( _container_engine_choose )) -eq 1 ]; then
 			_container_engine_selected=${_container_engine_type}
 			_container_engine_selected_path=${_container_engine_path}
+			_container_engine_version="${_container_engine_probe_version}"
 			_container_engine_selected_stage=${_container_engine_probe_stage}
 			_container_engine_selected_created=${_container_engine_probe_created}
 		fi
@@ -606,7 +613,22 @@ case "${_container_engine}" in
 	podman) docker_readonly='ro=true' ;;
 	*) docker_readonly='readonly' ;;
 esac
-export _container_engine _command docker_readonly
+_apple_list_labels=0
+_apple_build_debug_config=0
+if [ "${_container_engine}" = 'container' ] &&
+		_container_engine_version_at_least "${_container_engine_version}" \
+			"${APPLE_CONTAINER_BUILD_DEBUG_VERSION}"
+then
+	_apple_build_debug_config=1
+fi
+if [ "${_container_engine}" = 'container' ] &&
+		_container_engine_version_at_least "${_container_engine_version}" '1.8.0'
+then
+	_apple_list_labels=1
+fi
+unset _container_engine_version
+export _container_engine _command docker_readonly _apple_list_labels
+export _apple_build_debug_config
 export _CONTAINER_ENGINE_RESOLVED_TYPE _CONTAINER_ENGINE_RESOLVED_PATH
 
 unset _container_engine_alternative _container_engine_alternative_path

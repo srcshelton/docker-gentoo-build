@@ -399,12 +399,10 @@ checkids() {
 	if ! [[ "${name}" =~ / ]]; then
 		repo='localhost/'
 	fi
-	images="$( docker image ls --noheading \
-		"${repo}${name}:${tag}" 2>/dev/null
-	)"
+	images="$( image_lookup "${repo}${name}:${tag}" )" || die "Unable to inspect '${name}'"
 	# Older releases of 'podman' exclude the repo when it is 'localhost/'...
 	# FIXME: Can't we just check whether 'images' is set?
-	if grep -Eq -- "^(${repo:-"${name%"/"*}"})?${name#*"/"}" <<<"${images}"
+	if grep -Eq -- "^(${repo:-"${name%"/"*}/"})?${name#*"/"}" <<<"${images}"
 	then
 		if stage3_env_id="$( # <- Syntax
 				stage3_repo=''
@@ -473,7 +471,7 @@ apple_image_label() {
 	[[ "${_container_engine}" == 'container' ]] || return 1
 	[[ -n "${1:-}" && -n "${2:-}" ]] || return 1
 
-	container_engine_run "${_command}" image inspect "${1}" 2>/dev/null |
+	apple_image_inspect "${_command}" "${1}" |
 		jq -er --arg label "${2}" '
 			[
 				if type == "array" then .[] else . end |
@@ -489,7 +487,10 @@ apple_image_digest() {
 	[[ "${_container_engine}" == 'container' ]] || return 1
 	[[ -n "${1:-}" ]] || return 1
 
-	container_engine_run "${_command}" image inspect "${1}" 2>/dev/null |
+	local data=''
+	data="$( apple_image_inspect "${_command}" "${1}" "${2:-}" )" || return ${?}
+	[[ -n "${data}" ]] || return 0
+	printf '%s\n' "${data}" |
 		jq -er '
 			[
 				if type == "array" then .[] else . end |
@@ -962,7 +963,11 @@ prepare_gentoo_stage3_image() {
 						--format='{{.ID}}' \
 					"${gentoo_stage3_image}:${gentoo_stage3_tag}" 2>/dev/null
 			fi
-		)" || :
+		)" || {
+			if [[ "${_container_engine}" == 'container' ]]; then
+				die 'Cannot determine upstream stage3 digest'
+			fi
+		}
 	fi
 
 	gentoo_stage3_image_ref="${gentoo_stage3_image}:${gentoo_stage3_tag}"
@@ -1292,12 +1297,12 @@ fi
 if [[ "${_container_engine}" == 'container' ]]; then
 	env_id="$( # <- Syntax
 		apple_image_digest \
-			"${env_name}:${override_tag:-"latest"}" 2>/dev/null || :
-	)"
+			"${env_name}:${override_tag:-"latest"}" optional
+	)" || die "Cannot inspect '${env_name}'"
 	local_stage3_id="$( # <- Syntax
 		apple_image_digest \
-			"${stage3_name}:${override_tag:-"latest"}" 2>/dev/null || :
-	)"
+			"${stage3_name}:${override_tag:-"latest"}" optional
+	)" || die "Cannot inspect '${stage3_name}'"
 else
 	env_id="$( docker image ls --noheading \
 			--format='{{.ID}}' \
@@ -1409,22 +1414,30 @@ if [[ -z "${*:-}" ]] || grep -Fq -- ' --env ' <<<" ${*} "; then
 					grep -x '.*' ||
 				echo "${cgo_cflags:-}"
 		)"
-	build_args+=( # <- Syntax
-		--build-arg CPPFLAGS="${cppflags:-}"
-		--build-arg CFLAGS="${cflags:-}"
-		--build-arg CXXFLAGS="${cxxflags:-}"
-		--build-arg FFLAGS="${fflags:-}"
-		--build-arg FCFLAGS="${fcflags:-}"
-		--build-arg FLFLAGS="${flflags:-}"
-		--build-arg LDFLAGS="${ldflags:-}"
-		--build-arg CGO_CPPFLAGS="${cgo_cppflags:-}"
-		--build-arg CGO_CFLAGS="${cgo_cflags:-}"
-		--build-arg CGO_CXXFLAGS="${cgo_cxxflags:-}"
-		--build-arg CGO_FFLAGS="${cgo_fflags:-}"
-		--build-arg CGO_LDFLAGS="${cgo_ldflags:-}"
-		--build-arg GOFLAGS="${goflags:-}"
-		--build-arg RUSTFLAGS="${rustflags:-}"
-	)
+	# Repeated long flags can close the Apple 1.8.0 build stream. Only
+	# omit exact matches for defaults inherited in Dockerfile.env.apple.
+	append_env_flag() {
+		if [[ "${_container_engine}" == 'container' && ${#} -eq 3 &&
+				"${2}" == "${3:-}" ]]; then
+			return 0
+		fi
+		build_args+=( --build-arg "${1}=${2}" )
+	}
+	append_env_flag CPPFLAGS "${cppflags}"
+	append_env_flag CFLAGS "${cflags}"
+	append_env_flag CXXFLAGS "${cxxflags}" "${cflags}"
+	append_env_flag FFLAGS "${fflags}" "${cflags}"
+	append_env_flag FCFLAGS "${fcflags}" "${cflags}"
+	append_env_flag FLFLAGS "${flflags}" "${ldflags}"
+	append_env_flag LDFLAGS "${ldflags}"
+	append_env_flag CGO_CPPFLAGS "${cgo_cppflags}" "${cppflags}"
+	append_env_flag CGO_CFLAGS "${cgo_cflags}" "${cflags}"
+	append_env_flag CGO_CXXFLAGS "${cgo_cxxflags}" "${cxxflags}"
+	append_env_flag CGO_FFLAGS "${cgo_fflags}" "${fflags}"
+	append_env_flag CGO_LDFLAGS "${cgo_ldflags}" "${ldflags}"
+	append_env_flag GOFLAGS "${goflags}"
+	append_env_flag RUSTFLAGS "${rustflags}"
+	unset -f append_env_flag
 	unset cppflags cflags cxxflags fflags fcflags flflags ldflags \
 		cgo_cppflags cgo_cflags cgo_cxxflags cgo_fflags cgo_ldflags goflags \
 		rustflags
@@ -1467,7 +1480,7 @@ if [[ -z "${*:-}" ]] || grep -Fq -- ' --env ' <<<" ${*} "; then
 	if [[ "${_container_engine}" == 'container' ]]; then
 		env_id="$( # <- Syntax
 			apple_image_digest "${env_name}:${override_tag:-"latest"}"
-		)" || env_id="${env_name}:${override_tag:-"latest"}"
+		)" || die "Cannot determine environment image digest"
 	else
 		env_id="$( docker image ls --noheading \
 				--format='{{.ID}}' \
@@ -1597,7 +1610,7 @@ if [[ -z "${*:-}" ]] || grep -Fq -- ' --stage3 ' <<<" ${*} "; then
 	if [[ "${_container_engine}" == 'container' ]]; then
 		local_stage3_id="$( # <- Syntax
 			apple_image_digest "${stage3_name}:${override_tag:-"latest"}"
-		)" || :
+		)" || die "Cannot determine stage3 image digest"
 	else
 		local_stage3_id="$( docker image ls --noheading \
 				--format='{{.ID}}' \
@@ -1618,14 +1631,7 @@ unset ref
 #      block below that IS executed.
 #
 if [[ -n "${*:-}" ]] && ! grep -Fq -- ' --init ' <<<" ${*} "; then
-	# Executed individually, `docker image ls` and `grep` both succeed.
-	# With 'pipefail' disabled, the following test does the right thing.
-	# However, with pipefail set the statement is interpreted to have
-	# failed when run in the same pipeline?!
-	#
-	images="$( docker image ls --noheading \
-		"${init_name}" 2>/dev/null
-	)"
+	images="$( image_lookup "${init_name}" )" || die 'Cannot inspect init image'
 	if grep -Eq -- "^(localhost/)?${init_name}" <<<"${images}"; then
 		imagesum="$( # <- Syntax
 			if [[ "${_container_engine}" == 'container' ]]; then
@@ -1797,7 +1803,7 @@ fi
 # snapshot the result to create a base image ...
 #
 if [[ -z "${*:-}" ]] || grep -Fq -- ' --base ' <<<" ${*} "; then
-	images="$( docker image ls --noheading "${init_name}" 2>/dev/null )"
+	images="$( image_lookup "${init_name}" )" || die 'Cannot inspect init image'
 	if ! grep -Eq -- "^(localhost/)?${init_name#*"/"}" <<<"${images}"; then
 		die "Initial stage not found - please execute '$( # <- Syntax
 			basename "${0}"
@@ -2021,9 +2027,7 @@ if [[ -z "${*:-}" ]] || grep -Fq -- ' --build ' <<<" ${*} "; then
 		--root "${IMAGE_ROOT}"
 	)
 
-	images="$( docker image ls --noheading \
-		"${base_name}" 2>/dev/null
-	)"
+	images="$( image_lookup "${base_name}" )" || die 'Cannot inspect base image'
 	if ! grep -Eq -- "^(localhost/)?${base_name}" <<<"${images}"; then
 		die "Base stage not found - please execute '$( # <- Syntax
 			basename "${0}"
@@ -2043,11 +2047,10 @@ if [[ -z "${*:-}" ]] || grep -Fq -- ' --build ' <<<" ${*} "; then
 		docker container stop "${build_name#*"/"}" >/dev/null 2>&1 || :
 		docker container rm --volumes "${build_name#*"/"}"
 	fi
-	# shellcheck disable=SC2015
-	if docker image ls --noheading \
-			"${build_name}-root:${override_tag:-"latest"}" 2>/dev/null |
-		grep -Eq -- \
-			"^(localhost/)?${build_name}-root\s+${override_tag:-"latest"}\s"
+	images="$( image_lookup "${build_name}-root:${override_tag:-"latest"}" )" ||
+		die 'Cannot inspect build root image'
+	if grep -Eq -- "^(localhost/)?${build_name}-root\s+${override_tag:-"latest"}\s" \
+			<<<"${images}"
 	then
 		docker "${container_args[@]}" image rm \
 			"${build_name}-root:${override_tag:-"latest"}"

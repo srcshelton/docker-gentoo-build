@@ -30,7 +30,7 @@ IMAGE='none'
 . ./common/run.sh >/dev/null
 
 declare images=''
-images="$( docker image list --filter 'reference=localhost/*' )"
+images="$( docker image list --filter 'reference=localhost/*' )" || exit ${?}
 
 # FIXME: Use 'base_name', etc. from vars.sh
 

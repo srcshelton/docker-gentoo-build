@@ -178,14 +178,115 @@ export -f output die error warn note info print
 # Utility functions...
 #
 
+# Apple 1.8 can exit successfully after dropping unreadable images. Keep
+# stdout private until both the command and its diagnostics have been checked.
+apple_image_inventory() (
+	local dir='' status=0
+	dir="$( mktemp -d "${TMPDIR:-"/tmp"}/gentoo-inventory.XXXXXXXX" )" || return 1
+	trap 'rm -rf "${dir}"' EXIT
+	container_engine_run "${_command}" image list "${@}" \
+		>"${dir}/images" 2>"${dir}/errors" || status=${?}
+	cat "${dir}/errors" >&2 || return 1
+	(( status == 0 )) || return ${status}
+	if grep -Fi -- 'skipping unreadable image' "${dir}/errors" >/dev/null; then
+		warn 'Incomplete Apple image inventory; refusing to continue'
+		return 1
+	elif (( ${?} != 1 )); then
+		return 1
+	fi
+	if [[ "${1}" == '--format' && "${2}" == 'json' ]]; then
+		jq -es 'length == 1 and (.[0] | type == "array" and all(.[];
+			((.configuration.name // .displayReference // .reference // .name) |
+				type == "string" and length > 0) and
+			((.configuration.descriptor.digest // .descriptor.digest // .digest // .id) |
+				type == "string" and length > 0)))' "${dir}/images" >/dev/null ||
+			{ warn 'Invalid Apple image inventory'; return 1; }
+	elif ! grep -Eq -- '^[[:space:]]*NAME[[:space:]]+TAG[[:space:]]+(INDEX[[:space:]]+)?DIGEST' \
+			"${dir}/images"; then
+		warn 'Missing Apple image table'
+		return 1
+	fi
+	cat "${dir}/images"
+)
+
+# Let both plugins read Apple's configuration unless explicitly overridden.
+apple_build() (
+	local arg='' debug='' skip=0 cpus=0 memory=0 explicit_debug=0
+	local -a builder_args=()
+	debug="$( apple_builder_debug )" || return ${?}
+	for arg in "${@}"; do
+		if (( skip )); then
+			skip=0
+			continue
+		fi
+		case "${arg}" in
+			--) break ;;
+			--cpus|-c) cpus=1; skip=1 ;;
+			--cpus=*|-c[0-9]*) cpus=1 ;;
+			--memory|-m) memory=1; skip=1 ;;
+			--memory=*|-m[0-9]*) memory=1 ;;
+			--debug) explicit_debug=1 ;;
+			--build-arg|--file|-f|--tag|-t|--label|-l|--platform|--arch|--os|\
+			--output|-o|--target|--secret|--ssh|--progress|--cache-in|--cache-out)
+				skip=1 ;;
+		esac
+	done
+	if (( !cpus )) && [[ -n "${CONTAINER_BUILDER_CPUS:-}" ]]; then
+		[[ "${CONTAINER_BUILDER_CPUS}" =~ ^[1-9][0-9]*$ ]] ||
+			{ warn 'Invalid CONTAINER_BUILDER_CPUS'; return 2; }
+		builder_args+=( --cpus "${CONTAINER_BUILDER_CPUS}" )
+	fi
+	if (( !memory )) && [[ -n "${CONTAINER_BUILDER_MEMORY:-}" ]]; then
+		[[ "${CONTAINER_BUILDER_MEMORY}" != -* ]] ||
+			{ warn 'Invalid CONTAINER_BUILDER_MEMORY'; return 2; }
+		builder_args+=( --memory "${CONTAINER_BUILDER_MEMORY}" )
+	fi
+	# A local unset hides inherited variables even with Bash dynamic scope.
+	local CONTAINER_DEBUG
+	unset CONTAINER_DEBUG
+	if (( debug || explicit_debug )); then
+		apple_builder_warning
+		(( explicit_debug )) || builder_args=( --debug "${builder_args[@]}" )
+	elif [[ -n "${CONTAINER_BUILDER_DEBUG:-}" && "${_apple_build_debug_config:-0}" == 1 ]]; then
+		apple_builder_check_debug_off "${_command}" || return ${?}
+	fi
+	container_engine_run "${_command}" build "${builder_args[@]}" "${@}"
+)
+export -f apple_build apple_builder_debug apple_builder_warning apple_image_inventory
+export -f apple_image_inspect apple_builder_check_debug_off
+
+# Existing stage checks consume a Docker-style name/tag/ID row. Query the
+# exact tag on Apple, where an unrelated unreadable image can taint a list.
+image_lookup() {
+	local name="${1}" tag="${2:-"${override_tag:-"latest"}"}" data=''
+	if [[ "${_container_engine:-}" != 'container' ]]; then
+		docker image ls --noheading "${name}"
+		return ${?}
+	fi
+	if [[ "${name##*/}" == *:* ]]; then
+		tag="${name##*:}"
+		name="${name%:*}"
+	fi
+	data="$( apple_image_inspect "${_command}" "${name}:${tag}" optional )" ||
+		return ${?}
+	[[ -n "${data}" ]] || return 0
+	jq -er --arg name "${name}" --arg tag "${tag}" '
+		.[0] | (.configuration.descriptor.digest // .index.digest //
+			.descriptor.digest // .digest // .id // .variants[0].descriptor.digest //
+			.variants[0].digest) as $digest |
+		[$name, $tag, ($digest | sub("^sha256:"; "")[0:12])] | @tsv' <<<"${data}"
+}
+
 apple_dockerfile_escape() {
-	printf '%s' "${1:-}" | sed 's/\\/\\\\/g ; s/"/\\"/g'
+	# Keep Portage templates such as ${PACKAGE} literal across the rebuild.
+	printf '%s' "${1:-}" | sed 's/[\\"$]/\\&/g'
 }  # apple_dockerfile_escape
 
 # Preserve a stopped container with selected parent-image configuration rather
 # than its build-time process/environment. Native commit (1.6.0+) preserves the
 # latter and lacks metadata overrides, so retain export/rebuild snapshots.
 apple_snapshot_container() (
+	set -o pipefail
 	local snapshot_name="${1:-}"
 	local image_ref="${2:-}"
 	local log_file="${3:-/dev/null}"
@@ -221,8 +322,7 @@ apple_snapshot_container() (
 	} > "${snapshot_dir}/Dockerfile"
 
 	if [[ -n "${config_image}" ]]; then
-		if ! container_engine_run "${_command}" image inspect \
-				"${config_image}" 2>/dev/null |
+		if ! apple_image_inspect "${_command}" "${config_image}" |
 				jq -r '
 					if type == "array" then .[] else . end |
 					.variants[]?.config.config.Env[]? //
@@ -239,6 +339,7 @@ apple_snapshot_container() (
 				done >> "${snapshot_dir}/Dockerfile"
 		then
 			warn "Unable to copy image environment from '${config_image}'"
+			return 1
 		fi
 	fi
 
@@ -264,7 +365,7 @@ apple_snapshot_container() (
 		printf 'CMD ["app-shells/bash"]\n'
 	} >> "${snapshot_dir}/Dockerfile"
 
-	if container_engine_run "${_command}" build \
+	if apple_build \
 			--file "${snapshot_dir}/Dockerfile" \
 			--no-cache \
 			--platform "linux/${docker_arch}" \
@@ -864,7 +965,16 @@ _docker_parse() {
 _docker_resolve() {
 	local dr_package="${1:-"${package}"}"
 	local dr_prefix="${2:-"buildpkg"}"
-	local dr_name='' dr_pattern=''
+	local dr_name='' dr_pattern='' helper_images=''
+
+	if [[ ! -x "$( type -pf versionsort )" || ! -x "$( type -pf equery )" ]]; then
+		if [[ "${_container_engine}" == 'container' ]]; then
+			helper_images="$( image_lookup localhost/gentoo-helper )" || return ${?}
+		else
+			# shellcheck disable=SC2086
+			helper_images="$( docker ${DOCKER_VARS:-} image ls localhost/gentoo-helper )" || :
+		fi
+	fi
 
 	if [[ ! -x "$( type -pf versionsort )" ]]; then
 		# On non-Gentoo systems we need to build 'eix' (for 'versionsort') and
@@ -884,9 +994,7 @@ _docker_resolve() {
 		# overlay commit, rather than the most appropriate one.  There's no
 		# obvious better solution here...
 		#
-		# shellcheck disable=SC2086
-		if docker ${DOCKER_VARS:-} image ls localhost/gentoo-helper |
-				grep -Eq -- '^(localhost/)?([^.]+\.)?gentoo-helper'
+		if grep -Eq -- '^(localhost/)?([^.]+\.)?gentoo-helper' <<<"${helper_images}"
 		then
 			# shellcheck disable=SC2032  # Huh?
 			versionsort() {
@@ -955,9 +1063,7 @@ _docker_resolve() {
 	fi
 
 	if ! [[ -x "$( type -pf equery )" ]]; then
-		# shellcheck disable=SC2086
-		if docker ${DOCKER_VARS:-} image ls localhost/gentoo-helper |
-				grep -Eq -- '^(localhost/)?([^.]+\.)?gentoo-helper'
+		if grep -Eq -- '^(localhost/)?([^.]+\.)?gentoo-helper' <<<"${helper_images}"
 		then
 			equery() {
 				local image_tag='' extra_mounts='' result=''
@@ -1263,6 +1369,14 @@ _docker_image_exists() {
 		image="${image/\//.}"
 	fi
 
+	if [[ "${_container_engine}" == 'container' ]]; then
+		local row=''
+		row="$( image_lookup "${image}" "${version}" )" || return ${?}
+		[[ -n "${row}" ]] || return 1
+		awk '{print $3}' <<<"${row}"
+		return ${?}
+	fi
+
 	# shellcheck disable=SC2086
 	if ! docker ${DOCKER_VARS:-} image ls "${image}" |
 			grep -Eq -- "^(localhost/)?([^.]+\.)?${image}"
@@ -1476,12 +1590,14 @@ _docker_run() {
 			}
 		fi
 
-		local name='' ext=''
-		name="$( # <- Syntax
-				docker image ls |
-					grep -- "${image/:/\\s*}" |
-					awk '{print $1 ":" $2}'
-			)" || :
+		local name='' ext='' inventory=''
+		if [[ "${_container_engine}" == 'container' ]]; then
+			inventory="$( image_lookup "${image}" )" || return ${?}
+			name="$( awk 'NF {print $1 ":" $2}' <<<"${inventory}" )"
+		else
+			name="$( docker image ls | grep -- "${image/:/\\s*}" |
+				awk '{print $1 ":" $2}' )" || :
+		fi
 		[[ -n "${name:-}" ]] && name="${name#*"/"}"
 		case "${name}" in
 			"${init_name#*"/"}:"*|"${base_name#*"/"}:"*)
@@ -2145,7 +2261,7 @@ _docker_run() {
 			output "Defined ${BUILD_CONTAINER:+"pre-build"} container images:"
 			set -x
 			# shellcheck disable=SC2086
-			eval docker ${DOCKER_VARS:-} image ls --noheading
+			eval docker ${DOCKER_VARS:-} image ls --noheading || return ${?}
 			set +x
 			output "Defined ${BUILD_CONTAINER:+"pre-build"} additional-store" \
 				"container tasks:"
@@ -2294,26 +2410,31 @@ _docker_prune() {
 	# shellcheck disable=SC2086
 	#docker ${DOCKER_VARS:-} volume prune --force
 
+	local inventory='' running='' containers=''
+	# shellcheck disable=SC2086
+	inventory="$( docker ${DOCKER_VARS:-} image ls )" || return ${?}
+	# shellcheck disable=SC2086
+	running="$( docker ${DOCKER_VARS:-} container ps --format '{{.Names}}' )" ||
+		return ${?}
+	# shellcheck disable=SC2086
+	containers="$( docker ${DOCKER_VARS:-} container ps --all --format '{{.Names}}' )" ||
+		return ${?}
 	trap '' INT
 	# shellcheck disable=SC2031,SC2086
-	docker ${DOCKER_VARS:-} container ps --format '{{.Names}}' |
-		grep -- '_' |
+	grep -- '_' <<<"${running}" |
 		while IFS= read -r container_name; do
 			docker ${DOCKER_VARS:-} container stop --time 2 \
 				"${container_name}" >/dev/null
 		done || :
 	# shellcheck disable=SC2031,SC2086
-	docker ${DOCKER_VARS:-} container ps --all --format '{{.Names}}' |
-		grep -- '_' |
+	grep -- '_' <<<"${containers}" |
 		while IFS= read -r container_name; do
 			docker ${DOCKER_VARS:-} container rm --volumes \
 				"${container_name}" >/dev/null || :
 		done || :
 
 	# shellcheck disable=SC2031,SC2086
-	docker ${DOCKER_VARS:-} image ls |
-		grep -- '^<none>\s\+<none>' |
-		awk '{print $3}' |
+	awk '$1 == "<none>" && $2 == "<none>" {print $3}' <<<"${inventory}" |
 		while IFS= read -r image_id; do
 			docker ${DOCKER_VARS:-} image rm "${image_id}"
 		done || :
@@ -2368,6 +2489,15 @@ if [[ "${_container_engine:-}" == 'container' ]]; then
 		local arg='' subcommand=''
 
 		print "Initial command: '${*:-}'"
+		# A root debug flag would bypass translation and is consumed before
+		# plugin exec. Only an explicit plugin flag enables builder debugging.
+		if [[ "${1:-}" == '--debug' ]]; then
+			shift
+			case "${1:-}:${2:-}" in
+				build:*|image:build) : ;;
+				*) local -x CONTAINER_DEBUG=1 ;;
+			esac
+		fi
 		while [[ ${#} -gt 0 ]]; do
 			arg="${1}"
 			shift
@@ -2428,7 +2558,7 @@ if [[ "${_container_engine:-}" == 'container' ]]; then
 				done
 
 				print "Filtered command: 'build ${filtered[*]:-}'"
-				container_engine_run "${_command}" build "${filtered[@]}"
+				apple_build "${filtered[@]}"
 				return ${?}
 				;;
 		esac
@@ -2547,7 +2677,7 @@ if [[ "${_container_engine:-}" == 'container' ]]; then
 
 		case "${args[0]:-}:${args[1]:-}" in
 			image:|image:ls|image:list)
-				local -a image_args=() image_filters=() grep_args=()
+				local -a image_args=() image_filters=()
 				local -i dangling=0 noheading=0 quiet=0
 				local format='table' next='' raw=''
 				# shellcheck disable=SC2016
@@ -2559,7 +2689,7 @@ if [[ "${_container_engine:-}" == 'container' ]]; then
 								.displayReference?,
 								.reference?,
 								.name?,
-								((.name? // "") + ":" + (.tag? // "")),
+								(if .name and .tag then .name + ":" + .tag else empty end),
 								(.variants[]?.reference?)
 							] | map(select(. != null and . != ""));
 					select(
@@ -2644,141 +2774,58 @@ if [[ "${_container_engine:-}" == 'container' ]]; then
 				if (( quiet )) && [[ "${format}" == 'table' ]]; then
 					format='{{.ID}}'
 				fi
-				if (( dangling )); then
-					case "${format}" in
-						json) printf '[]\n' ;;
-						table)
-							(( noheading )) || printf 'NAME\tTAG\tDIGEST\n'
-							;;
-						esac
-					return 0
+				if [[ "${format}" == 'table' ]] && (( !dangling && !${#image_filters[@]} )); then
+					raw="$( apple_image_inventory --format table "${image_args[@]}" )" ||
+						return ${?}
+					if (( noheading )); then
+						tail -n +2 <<<"${raw}"
+					else
+						printf '%s\n' "${raw}"
+					fi
+					return ${?}
 				fi
 
+				raw="$( apple_image_inventory --format json "${image_args[@]}" )" ||
+					return ${?}
+				if (( dangling )); then
+					# Apple has no Docker-style dangling IDs. Leave these to image prune.
+					raw='[]'
+				elif (( ${#image_filters[@]} )); then
+					raw="$( jq "[${image_ref_jq}]" --args "${image_filters[@]}" \
+						<<<"${raw}" )" || return ${?}
+				fi
 				case "${format}" in
-					json|table)
-						image_args+=( --format "${format}" )
-						if [[ "${format}" == 'table' ]]; then
-							if (( ${#image_filters[@]} )); then
-								raw="$(
-									container_engine_run "${_command}" image list \
-										--format json
-								)" ||
-									return ${?}
-								raw="$( jq -r "${image_ref_jq}" --args \
-									"${image_filters[@]}" <<<"${raw}" )"
-								(( noheading )) || printf 'NAME\tTAG\tDIGEST\n'
-								jq -r '
-									if type == "array" then .[] else . end |
-									. as $image |
-									(
-										.configuration.name? //
-										.displayReference? //
-										.reference? //
-										.name? //
-										""
-									) as $reference |
-									($reference | test(":[^/]+$")) as $tagged |
-									[
-										(if $tagged then $reference | sub(":[^/:]+$"; "") else $reference end),
-										(if $tagged then $reference | capture(":(?<tag>[^/:]+)$").tag else "<none>" end),
-										(
-											(
-												$image.configuration.descriptor.digest? //
-												$image.descriptor.digest? //
-												$image.digest? //
-												$image.id? //
-												""
-											) | sub("^sha256:"; "")[0:12]
-										)
-									] | @tsv
-								' <<<"${raw}"
-							else
-								container_engine_run "${_command}" image list \
-									"${image_args[@]}" |
-									{
-										if (( noheading )); then
-											tail -n +2
-										else
-											cat
-										fi
-									}
-							fi
-						else
-							raw="$(
-								container_engine_run "${_command}" image list \
-									"${image_args[@]}"
-							)" ||
-								return ${?}
-							if (( ${#image_filters[@]} )); then
-								raw="$( jq -r "${image_ref_jq}" --args \
-									"${image_filters[@]}" <<<"${raw}" )"
-							fi
-							printf '%s\n' "${raw}"
-						fi
-						;;
+					json) printf '%s\n' "${raw}" ;;
 					'{{.ID}}'|'{{ .ID }}')
-						raw="$(
-							container_engine_run "${_command}" image list --format json
-						)" ||
-							return ${?}
-						if (( ${#image_filters[@]} )); then
-							raw="$( jq -r "${image_ref_jq}" --args \
-								"${image_filters[@]}" <<<"${raw}" )"
-						fi
-						jq -r '
-							if type == "array" then .[] else . end |
-							.configuration.descriptor.digest? //
-							.descriptor.digest? //
-							.digest? //
-							.id? //
-							.reference? //
-							empty
-						' <<<"${raw}"
+						jq -r '.[] | .configuration.descriptor.digest //
+							.descriptor.digest // .digest // .id' <<<"${raw}"
 						;;
 					'{{.Digest}} {{.ID}}'|'{{ .Digest }} {{ .ID }}')
-						raw="$(
-							container_engine_run "${_command}" image list --format json
-						)" ||
-							return ${?}
-						if (( ${#image_filters[@]} )); then
-							raw="$( jq -r "${image_ref_jq}" --args \
-								"${image_filters[@]}" <<<"${raw}" )"
-						fi
-						jq -r '
-								if type == "array" then .[] else . end |
-								[
-									(
-										.configuration.descriptor.digest? //
-										.descriptor.digest? //
-										.digest? //
-										""
-									),
-									(
-										.configuration.descriptor.digest? //
-										.descriptor.digest? //
-										.digest? //
-										.id? //
-										.reference? //
-										""
-									)
-								] | @tsv' <<<"${raw}"
+						jq -r '.[] | (.configuration.descriptor.digest //
+							.descriptor.digest // .digest) as $digest |
+							[$digest // "", $digest // .id] | @tsv' <<<"${raw}"
 						;;
 					*)
-						warn "Apple 'container image list' does not support Docker format" \
-							"'${format}'; using table output"
-						if (( ${#image_filters[@]} )); then
-							grep_args=( -e 'NAME' )
-							for arg in "${image_filters[@]}"; do
-								grep_args+=( -e "${arg}" )
-							done
-							container_engine_run "${_command}" image list \
-								--format table |
-								grep -F "${grep_args[@]}"
-						else
-							container_engine_run "${_command}" image list \
-								--format table
-						fi |
-							{ if (( noheading )); then tail -n +2; else cat; fi ; }
+						case "${format}" in
+							'{{.Repository}}-{{.Tag}}') : ;;
+							table) (( noheading )) || printf 'NAME\tTAG\tDIGEST\n' ;;
+							*)
+								warn "Unsupported Apple image list format '${format}'"
+								return 125 ;;
+						esac
+						jq -r --arg format "${format}" '
+							.[] |
+							((.configuration.name // .displayReference // .reference // .name) |
+								split("@")[0]) as $ref |
+							($ref | sub(":[^/:]+$"; "")) as $name |
+							(if $ref != $name then $ref[($name|length)+1:]
+							 elif .tag and .tag != "" then .tag
+							 else "<none>" end) as $tag |
+							if $format == "table" then
+								[$name, $tag, ((.configuration.descriptor.digest //
+									.descriptor.digest // .digest // .id) |
+									sub("^sha256:"; "")[0:12])] | @tsv
+							else $name + "-" + $tag end' <<<"${raw}"
 						;;
 				esac
 				return ${?}
@@ -2787,8 +2834,8 @@ if [[ "${_container_engine:-}" == 'container' ]]; then
 
 		case "${args[0]:-}:${args[1]:-}" in
 			ps:*|ls:*|list:*|container:|container:ps|container:ls|container:list)
-				local -a container_filters=() grep_args=() list_args=()
-				local -i arg_start=1 noheading=0
+				local -a container_filters=() name_filters=() list_args=()
+				local -i arg_start=1 noheading=0 quiet=0
 				local format='table' next=''
 
 				[[ "${args[0]:-}" != 'container' ]] || arg_start=2
@@ -2821,7 +2868,7 @@ if [[ "${_container_engine:-}" == 'container' ]]; then
 							format="${arg#--format=}"
 							;;
 						-q|--quiet)
-							list_args+=( --quiet )
+							quiet=1
 							;;
 						*)
 							list_args+=( "${arg}" )
@@ -2833,47 +2880,58 @@ if [[ "${_container_engine:-}" == 'container' ]]; then
 					return 64
 				fi
 
+				local raw=''
+				for arg in "${container_filters[@]}"; do
+					case "${arg}" in
+						name=?*) name_filters+=( "${arg#name=}" ) ;;
+						label=?*)
+							if [[ "${_apple_list_labels:-0}" != 1 ]]; then
+								warn 'Apple container label filters require 1.8.0'
+								return 125
+							fi
+							list_args+=( --label "${arg#label=}" ) ;;
+						*)
+							warn "Apple 'container list' cannot emulate filter '${arg}'"
+							return 125 ;;
+					esac
+				done
 				case "${format}" in
 					'{{.ID}}'|'{{ .ID }}'|'{{.Names}}'|'{{ .Names }}')
-						for arg in "${container_filters[@]}"; do
-							case "${arg}" in
-								name=*) grep_args+=( -e "${arg#name=}" ) ;;
-								*)
-									warn "Apple 'container list' cannot emulate filter" \
-										"'${arg}'"
-									return 125
-									;;
-							esac
-						done
-						container_engine_run "${_command}" list "${list_args[@]}" \
-								--format json |
-							jq -r '
-								.[] |
-								.configuration.id //
-								.config.id //
-								.id //
-								empty
-							' |
-							{
-								if (( ${#grep_args[@]} )); then
-									grep -E "${grep_args[@]}" || :
-								else
-									cat
-								fi
-							}
-						return ${?}
+						raw="$( container_engine_run "${_command}" list \
+							"${list_args[@]}" --format json )" || return ${?}
+						raw="$( jq -r '.[] | .configuration.id // .config.id //
+							.id // empty' <<<"${raw}" )" || return ${?}
+						quiet=1
+						;;
+					*)
+						if (( ${#name_filters[@]} )) && [[ "${format}" != table ]]; then
+							warn "Cannot filter Apple container names in '${format}' output"
+							return 125
+						fi
+						(( !quiet )) || list_args+=( --quiet )
+						raw="$( container_engine_run "${_command}" list \
+							"${list_args[@]}" --format "${format}" )" || return ${?}
 						;;
 				esac
-
-				list_args+=( --format "${format}" )
-				container_engine_run "${_command}" list "${list_args[@]}" |
-					{
-						if [[ "${format}" == 'table' ]] && (( noheading )); then
-							tail -n +2
-						else
-							cat
-						fi
-					}
+				[[ -n "${raw}" ]] || return 0
+				if (( ${#name_filters[@]} )); then
+					# Apple uses the container ID as its name. Match only column
+					# one, keeping the native table layout and repeated filters.
+					awk -v quiet="${quiet}" -v noheading="${noheading}" '
+						BEGIN {
+							for (i = 1; i < ARGC; i++) patterns[++n] = ARGV[i]
+							ARGC = 1
+						}
+						NR == 1 && !quiet { if (!noheading) print; next }
+						NF {
+							for (i = 1; i <= n; i++)
+								if ($1 ~ patterns[i]) { print; next }
+						}' "${name_filters[@]}" <<<"${raw}"
+				elif [[ "${format}" == 'table' ]] && (( noheading && !quiet )); then
+					tail -n +2 <<<"${raw}"
+				else
+					printf '%s\n' "${raw}"
+				fi
 				return ${?}
 				;;
 		esac
@@ -2913,6 +2971,7 @@ if [[ "${_container_engine:-}" == 'container' ]]; then
 								*) prune_args+=( "${arg}" ) ;;
 							esac
 						done
+						apple_image_inventory --format json >/dev/null || return ${?}
 						container_engine_run "${_command}" image prune \
 							"${prune_args[@]}"
 						return ${?}
@@ -3052,7 +3111,10 @@ elif [[ "${_container_engine:-}" == 'docker' ]]; then
 			if (( formatted )); then
 				container_engine_run "${_command}" "${filtered[@]}"
 			else
-				container_engine_run "${_command}" "${filtered[@]}" | tail -n +2
+				local table=''
+				table="$( container_engine_run "${_command}" "${filtered[@]}" )" ||
+					return ${?}
+				tail -n +2 <<<"${table}"
 			fi
 		else
 			container_engine_run "${_command}" ${@+"${@}"}

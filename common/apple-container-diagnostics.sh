@@ -189,15 +189,8 @@ apple_container_diagnose() {
 
 	diagnostic_version="$( apple_diagnostic_container --version )" ||
 		die 'Unable to query Apple container version within the probe timeout'
-	diagnostic_version="$( printf '%s\n' "${diagnostic_version}" |
-		awk '$1 == "container" && $2 == "CLI" && $3 == "version" &&
-			$4 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ { print $4; exit }' )"
-	[ -n "${diagnostic_version}" ] || die 'Unrecognised Apple container version'
-	version_at_least "${diagnostic_version}" "${APPLE_CONTAINER_MIN_VERSION}" ||
-		die "Apple container ${APPLE_CONTAINER_MIN_VERSION} or later is required"
-	if ! version_at_least "${APPLE_CONTAINER_LAST_VALIDATED_VERSION}" "${diagnostic_version}"; then
-		warn "Apple container ${diagnostic_version} is newer than validated release ${APPLE_CONTAINER_LAST_VALIDATED_VERSION}"
-	fi
+	diagnostic_version="$( checked_container_version "${diagnostic_version}" )" ||
+		exit 1
 	output "Diagnosing '${diagnostic_container}' with Apple container ${diagnostic_version} (IPv4)"
 	output "DNS target: ${diagnostic_dns}; outbound TCP target: ${diagnostic_address}:${diagnostic_outbound_port}"
 	output 'TCP checks establish connections only; they do not verify application responses.'

@@ -88,7 +88,10 @@ declare IMAGE='none'
 . ./common/run.sh >/dev/null
 
 # The 'inspect' command works with containers (and container IDs) too...
-if (( $( docker image list --noheading "${target_image}" | wc -l ) > 1 )); then
+if [[ "${_container_engine}" == 'container' ]]; then
+	set -o pipefail
+	inspection="$( apple_image_inspect "${_command}" "${target_image}" )" || exit ${?}
+elif (( $( docker image list --noheading "${target_image}" | wc -l ) > 1 )); then
 	printf >&2 "WARN:  Cannot determine unique image '%s'\n" "${target_image}"
 	#exit 1
 fi
@@ -130,7 +133,7 @@ fi
 
 if (( labels )); then
 	if [[ "${_container_engine}" == 'container' ]]; then
-		container_engine_run "${_command}" image inspect "${target_image}" |
+		printf '%s\n' "${inspection}" |
 			jq -r '
 				[
 					if type == "array" then .[] else . end |
@@ -146,7 +149,7 @@ if (( labels )); then
 	fi | sed "${sed_args[@]}"
 else
 	if [[ "${_container_engine}" == 'container' ]]; then
-		container_engine_run "${_command}" image inspect "${target_image}" |
+		printf '%s\n' "${inspection}" |
 			jq -r '
 				[
 					if type == "array" then .[] else . end |

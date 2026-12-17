@@ -52,7 +52,7 @@ printf 'Starting to prune %s %s ...\n' "${_container_engine}" "${desc}"
 declare prune_output=''
 declare -i total=0 run=0 rc=0
 while true; do
-	if prune_output="$( docker "${cmd[@]}" 2>/dev/null )"; then
+	if prune_output="$( docker "${cmd[@]}" )"; then
 		run="$( printf '%s' "${prune_output}" | grep -cv '^Deleted ' || : )"
 		rc=0
 	else
@@ -66,7 +66,7 @@ while true; do
 		exit "${rc}"
 	fi
 
-	(( total += run ))
+	: $(( total += run ))
 
 	if (( 0 == run )); then
 		printf 'image prune operation complete - removed %d images\n' "${total}"

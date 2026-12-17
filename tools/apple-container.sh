@@ -7,20 +7,16 @@ set -eu
 LC_ALL='C'
 export LC_ALL
 
-APPLE_CONTAINER_MIN_VERSION='1.4.1'
 APPLE_CONTAINER_CLEAN_MIN_VERSION='1.4.1'
-APPLE_CONTAINER_LAST_VALIDATED_VERSION='1.4.1'
 APPLE_CONTAINER_STOP_MINIMUM=25
 APPLE_CONTAINER_START_MINIMUM=60
 
-DEFAULT_BUILDER_CPUS=4
-DEFAULT_BUILDER_MEMORY='8G'
 DEFAULT_STOP_TIMEOUT=30
 DEFAULT_START_TIMEOUT=300
 
-CONTAINER_PROCESS_PATTERN='container-apiserver|container-builder-shim|'\
-'container-core-images|container-network-vmnet|container-runtime-linux|'\
-'machine-apiserver'
+# Host service executables only. The builder shim runs inside the guest.
+service_plugins='cluster-hoststore container-core-clusters container-core-images '\
+'container-network-vmnet container-runtime-linux machine-apiserver'
 # A valid system can exist before its builder has first been created.
 RESET_REQUIRED_DIRECTORIES='apiserver containers content kernels networks '\
 'plugin-state snapshots volumes'
@@ -43,8 +39,8 @@ diagnostic_outbound_port=443
 diagnostic_published_url=''
 diagnostic_options=0
 
-builder_cpus=${CONTAINER_BUILDER_CPUS:-${DEFAULT_BUILDER_CPUS}}
-builder_memory="${CONTAINER_BUILDER_MEMORY:-"${DEFAULT_BUILDER_MEMORY}"}"
+builder_cpus=${CONTAINER_BUILDER_CPUS:-}
+builder_memory="${CONTAINER_BUILDER_MEMORY:-}"
 stop_timeout=${CONTAINER_STOP_TIMEOUT:-${DEFAULT_STOP_TIMEOUT}}
 start_timeout=${CONTAINER_START_TIMEOUT:-${DEFAULT_START_TIMEOUT}}
 
@@ -101,8 +97,7 @@ Options:
                           system
   --restart               Restart running services (default)
   --clean                 Reclaim unused space from all running containers;
-                          requires Apple container
-                          ${APPLE_CONTAINER_CLEAN_MIN_VERSION} or later
+                          requires Apple container ${APPLE_CONTAINER_CLEAN_MIN_VERSION} or later
   --reset                 Remove persistent container data; requires --force
   --diagnose NAME         Probe an existing running container without changing
                           services, routes, or stored data (IPv4 only)
@@ -116,8 +111,10 @@ Options:
                           require a complete 2xx response (no redirects)
   --force                 Allow forced shutdown, builder recreation, and short
                           timeouts
-  --debug                 Pass Apple's global --debug option to container
-  --no-debug              Ignore an inherited CONTAINER_DEBUG value
+  --debug                 CLI logging (excludes builder start and build)
+  --builder-debug         Enable unauthenticated builder debug endpoints;
+                          changing settings can interrupt builds and lose cache
+  --no-debug              Disable CLI and builder debug; reject conflicting TOML
   --cpus N                Builder CPU count
   --memory SIZE           Builder memory allocation, such as '8G'
   --stop-timeout SECONDS  Stop timeout (default: '${DEFAULT_STOP_TIMEOUT}')
@@ -129,6 +126,7 @@ Options:
 
 Environment:
   CONTAINER_DEBUG
+  CONTAINER_BUILDER_DEBUG   Set to 1 only for intentional builder debugging
   CONTAINER_BUILDER_CPUS
   CONTAINER_BUILDER_MEMORY
   CONTAINER_STOP_TIMEOUT
@@ -223,9 +221,14 @@ while [ $(( ${#} )) -gt 0 ]; do
 		'--debug')
 			container_debug_option=1
 			;;
+		'--builder-debug')
+			# shellcheck disable=SC2034 # Read by apple_builder_debug.
+			CONTAINER_BUILDER_DEBUG=1
+			;;
 		'--no-debug')
 			container_debug_option=0
 			unset CONTAINER_DEBUG
+			CONTAINER_BUILDER_DEBUG=0
 			;;
 		'--cpus')
 			require_value "${1:-}" ${#}
@@ -234,14 +237,17 @@ while [ $(( ${#} )) -gt 0 ]; do
 			;;
 		'--cpus='*)
 			builder_cpus=${1#*"="}
+			[ -n "${builder_cpus}" ] || die 'Builder CPU count cannot be empty'
 			;;
 		'--memory')
 			require_value "${1:-}" ${#}
 			builder_memory="${2:-}"
+			[ -n "${builder_memory}" ] || die 'Builder memory cannot be empty'
 			shift
 			;;
 		'--memory='*)
 			builder_memory="${1#*"="}"
+			[ -n "${builder_memory}" ] || die 'Builder memory cannot be empty'
 			;;
 		'--stop-timeout')
 			require_value "${1:-}" ${#}
@@ -362,6 +368,33 @@ version_at_least() {
 	' </dev/null
 }
 
+checked_container_version() (
+	installed="$( printf '%s\n' "${1:-}" |
+		awk '$1 == "container" && $2 == "CLI" && $3 == "version" &&
+			$4 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ { print $4; exit }' )"
+	if [ -z "${installed}" ]; then
+		die "Executable '${container_binary}' did not return a recognisable" \
+			"Apple container version: '${1:-"<unknown>"}'"
+	fi
+	if ! version_at_least "${installed}" "${APPLE_CONTAINER_MIN_VERSION}"; then
+		die "Apple container ${APPLE_CONTAINER_MIN_VERSION} or later is required;" \
+			"found ${installed}"
+	fi
+	if ! version_at_least "${installed}" "${APPLE_CONTAINER_SECURITY_VERSION}"; then
+		warn "Apple container ${APPLE_CONTAINER_SECURITY_VERSION} or later" \
+			'is recommended for security fixes'
+	fi
+	if ! version_at_least "${APPLE_CONTAINER_LAST_REVIEWED_VERSION}" "${installed}"; then
+		warn "Apple container ${installed} is newer than the latest" \
+			"source-reviewed release ${APPLE_CONTAINER_LAST_REVIEWED_VERSION};" \
+			"last runtime-validated: ${APPLE_CONTAINER_LAST_VALIDATED_VERSION}"
+	elif ! version_at_least "${APPLE_CONTAINER_LAST_VALIDATED_VERSION}" "${installed}"; then
+		warn "Apple container ${installed} is source-reviewed but not" \
+			"runtime-validated; last runtime-validated: ${APPLE_CONTAINER_LAST_VALIDATED_VERSION}"
+	fi
+	printf '%s\n' "${installed}"
+)
+
 # Dispatch before lifecycle validation, discovery, locks, and recovery. The
 # diagnostic bounds CLI queries, which can hang on a wedged service.
 if [ "${mode}" = 'diagnose' ]; then
@@ -376,12 +409,16 @@ if [ "${mode}" = 'diagnose' ]; then
 fi
 unset script_dir
 
-if ! is_positive_integer "${builder_cpus:-}"; then
-	die "Builder CPU count '${builder_cpus:-}' is not a positive integer"
-fi
-if [ -z "${builder_memory:-}" ]; then
-	die 'Builder memory allocation cannot be empty'
-fi
+case "${builder_cpus:-}" in
+	'0'*|*[!0-9]*) die "Invalid builder CPU count '${builder_cpus}'" ;;
+esac
+case "${builder_memory:-}" in
+	'-'*) die 'Invalid builder memory allocation' ;;
+esac
+builder_debug="$( apple_builder_debug )" || exit 2
+case "${CONTAINER_DEBUG:-}" in
+	'0'|'false'|'off'|'no') unset CONTAINER_DEBUG ;;
+esac
 if ! is_positive_integer "${stop_timeout:-}"; then
 	die "Stop timeout '${stop_timeout:-}' is not a positive integer"
 fi
@@ -410,6 +447,27 @@ container_cli() {
 	if [ $(( ${#} )) -eq 0 ]; then
 		return 2
 	fi
+	# Build plugins also interpret --debug as a builder configuration
+	# change. Do not forward inherited CLI logging into those processes.
+	case "${1}:${2:-}" in
+		'builder:start'|'build:'*)
+			(
+				unset CONTAINER_DEBUG
+				if [ $(( builder_debug )) -ne 0 ]; then
+					apple_builder_warning
+					if [ "${1}" = 'builder' ]; then
+						shift 2
+						set -- 'builder' 'start' '--debug' "${@}"
+					else
+						shift
+						set -- 'build' '--debug' "${@}"
+					fi
+				fi
+				container_engine_run "${container_binary}" "${@}"
+			)
+			return ${?}
+			;;
+	esac
 	if [ $(( container_debug_option )) -ne 0 ] ||
 			[ -n "${CONTAINER_DEBUG:-}" ]
 	then
@@ -425,10 +483,6 @@ container_cli() {
 				set -- 'builder' "${container_cli_action}" '--debug' "${@}"
 				unset container_cli_action
 				;;
-			'build')
-				shift
-				set -- 'build' '--debug' "${@}"
-				;;
 			*)
 				set -- '--debug' "${@}"
 				;;
@@ -441,31 +495,8 @@ container_version_output=''
 if ! container_version_output="$( container_cli --version 2>/dev/null )"; then
 	container_version_output=''
 fi
-container_version="$(
-	printf '%s\n' "${container_version_output:-}" |
-		awk '
-			$1 == "container" && $2 == "CLI" && $3 == "version" &&
-				$4 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ {
-				print $4
-				exit
-			}
-		'
-)"
-if [ -z "${container_version:-}" ]; then
-	die "Executable '${container_binary}' did not return a recognisable" \
-		"Apple container version: '${container_version_output:-"<unknown>"}'"
-elif ! version_at_least "${container_version}" \
-		"${APPLE_CONTAINER_MIN_VERSION}"
-then
-	die "Apple 'container' ${container_version} is unsupported; upgrade to" \
-			"${APPLE_CONTAINER_MIN_VERSION} or later"
-fi
-if ! version_at_least "${APPLE_CONTAINER_LAST_VALIDATED_VERSION}" \
-		"${container_version}"
-then
-	warn "Apple 'container' ${container_version} is newer than the latest" \
-		"validated release ${APPLE_CONTAINER_LAST_VALIDATED_VERSION}"
-fi
+container_version="$( checked_container_version "${container_version_output}" )" ||
+	exit 1
 if [ "${mode}" = 'clean' ] &&
 		! version_at_least "${container_version}" \
 			"${APPLE_CONTAINER_CLEAN_MIN_VERSION}"
@@ -473,7 +504,8 @@ then
 	die "Option --clean requires Apple 'container'" \
 		"${APPLE_CONTAINER_CLEAN_MIN_VERSION} or later; found ${container_version}"
 fi
-unset container_version container_version_output
+output "Apple container CLI version ${container_version}"
+unset container_version_output
 
 json_extract() {
 	if [ $(( ${#} )) -ne 2 ]; then
@@ -945,6 +977,26 @@ builder_is_running() {
 	return 1
 }
 
+# Report observed settings, not requested defaults. Older plugins may
+# support the quiet readiness check without exposing all of these fields.
+report_builder_settings() (
+	status_json="$( container_cli builder status --format json )" || exit 1
+	resources='0.configuration.resources'
+	cpus="$( json_extract "${status_json}" "${resources}.cpus" )" || exit 1
+	bytes="$( json_extract "${status_json}" "${resources}.memoryInBytes" )" || exit 1
+	is_positive_integer "${cpus}" && is_positive_integer "${bytes}" || exit 1
+	arguments="$( printf '%s\n' "${status_json}" |
+		/usr/bin/plutil -extract 0.configuration.initProcess.arguments json \
+			-expect array -o - - )" ||
+		exit 1
+	case "${arguments}" in
+		*'"--debug"'*) debug_state='on'; apple_builder_warning ;;
+		*) debug_state='off' ;;
+	esac
+	output "Running builder: ${cpus} CPUs, $(( bytes / 1048576 )) MiB," \
+		"debug ${debug_state}"
+)
+
 verify_system_running() {
 	verified_status_json=''
 	if ! verified_status_json="$(
@@ -1047,12 +1099,51 @@ verify_system_running() {
 	return 0
 }
 
+# Match the executable (comm), never command-line arguments. Plugin names
+# must agree with their installation directory, including custom prefixes.
+container_service_pids() (
+	service_processes="$( /bin/ps -axww -o uid=,pid=,comm= )" || exit 1
+	[ -n "${service_processes}" ] || exit 1
+	printf '%s\n' "${service_processes}" |
+		/usr/bin/awk -v owner="${current_uid}" -v plugins="${service_plugins}" '
+			BEGIN { count = split(plugins, names, " ") }
+			$1 == owner && $2 ~ /^[0-9]+$/ {
+				pid = $2
+				sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/, "")
+				if (/^\/.*\/bin\/container-apiserver$/) print pid
+				for (i = 1; i <= count; i++)
+					if ($0 ~ ("^/.*/libexec/container/plugins/" names[i] "/bin/" names[i] "$"))
+						print pid
+			}'
+)
+
 container_processes_running() {
-	/usr/bin/pgrep -U "${current_uid}" -f \
-		"${CONTAINER_PROCESS_PATTERN}" \
-		>/dev/null 2>&1
+	if ! service_pids="$( container_service_pids )"; then
+		die 'Cannot verify Apple container service processes'
+	fi
+	if [ -n "${service_pids}" ]; then
+		unset service_pids
+		return 0
+	fi
+	unset service_pids
+	return 1
 }
 
+signal_container_services() {
+	case "${1:-}" in
+		'TERM'|'KILL') : ;;
+		*) return 2 ;;
+	esac
+	if ! container_pids="$( container_service_pids )"; then
+		die 'Cannot identify Apple container services for recovery'
+	fi
+	for container_pid in ${container_pids}; do
+		if ! kill -s "${1}" "${container_pid}" 2>/dev/null; then
+			:
+		fi
+	done
+	unset container_pid container_pids
+}
 container_services_running() {
 	if system_is_running; then
 		return 0
@@ -1064,7 +1155,12 @@ force_stop_services() {
 	warn 'Forcing removal of Apple container launchd services'
 	for launchd_domain in "gui/${current_uid}" "user/${current_uid}"; do
 		/bin/launchctl print "${launchd_domain}" 2>/dev/null |
-			/usr/bin/grep -Eo -- 'com\.apple\.container\.[A-Za-z0-9._-]+' |
+			/usr/bin/awk -v plugins="${service_plugins}" '
+				BEGIN { count = split(plugins, names, " ") }
+				$NF == "com.apple.container.apiserver" { print $NF }
+				{ for (i = 1; i <= count; i++)
+					if ($NF ~ ("^com[.]apple[.]container[.]" names[i] "([.][A-Za-z0-9._-]+)?$"))
+						print $NF }' |
 			/usr/bin/sort -u |
 			while IFS= read -r launchd_service; do
 				if [ -z "${launchd_service:-}" ]; then
@@ -1078,20 +1174,7 @@ force_stop_services() {
 			done
 	done
 
-	container_pids=''
-	if ! container_pids="$(
-			/usr/bin/pgrep -U "${current_uid}" -f \
-				"${CONTAINER_PROCESS_PATTERN}" \
-				2>/dev/null
-		)"
-	then
-		container_pids=''
-	fi
-	for container_pid in ${container_pids}; do
-		if ! kill -s TERM "${container_pid}" 2>/dev/null; then
-			:
-		fi
-	done
+	signal_container_services TERM
 
 	force_elapsed=0
 	while container_processes_running && [ $(( force_elapsed )) -lt 5 ]; do
@@ -1099,22 +1182,9 @@ force_stop_services() {
 		force_elapsed=$(( force_elapsed + 1 ))
 	done
 	if container_processes_running; then
-		container_pids=''
-		if ! container_pids="$(
-				/usr/bin/pgrep -U "${current_uid}" -f \
-					"${CONTAINER_PROCESS_PATTERN}" \
-					2>/dev/null
-			)"
-		then
-			container_pids=''
-		fi
-		for container_pid in ${container_pids}; do
-			if ! kill -s KILL "${container_pid}" 2>/dev/null; then
-				:
-			fi
-		done
+		signal_container_services KILL
 	fi
-	unset container_pid container_pids force_elapsed launchd_domain \
+	unset force_elapsed launchd_domain \
 		launchd_service
 }
 
@@ -1212,10 +1282,15 @@ start_system() {
 
 start_builder_once() {
 	start_command_status=0
+	set -- 'builder' 'start'
+	if [ -n "${builder_cpus:-}" ]; then
+		set -- "${@}" '--cpus' "${builder_cpus}"
+	fi
+	if [ -n "${builder_memory:-}" ]; then
+		set -- "${@}" '--memory' "${builder_memory}"
+	fi
 	if run_with_timeout "${start_timeout}" 'container builder start' \
-			container_cli builder start \
-				--cpus "${builder_cpus}" \
-				--memory "${builder_memory}"
+			container_cli "${@}"
 	then
 		start_command_status=0
 	else
@@ -1236,8 +1311,12 @@ start_builder_once() {
 }
 
 start_builder() {
-	output "Starting Apple container builder with ${builder_cpus} CPUs and" \
-		"${builder_memory} memory ..."
+	output "Starting Apple container builder (CPUs: ${builder_cpus:-"default"}," \
+		"memory: ${builder_memory:-"default"}) ..."
+	if [ -n "${builder_cpus:-}${builder_memory:-}" ]; then
+		warn 'Use matching CONTAINER_BUILDER_CPUS and CONTAINER_BUILDER_MEMORY' \
+			'for builds; changing settings can recreate the builder and lose cache'
+	fi
 	if start_builder_once; then
 		return 0
 	else
@@ -1260,6 +1339,31 @@ start_builder() {
 	unset builder_failure
 }
 
+# 1.8 trims hourly. Retry only a single busy filesystem, never a batch
+# that might also have returned an unrelated failure.
+clean_container() (
+	[ -n "${1:-}" ] || exit 2
+	attempt=1
+	while :; do
+		status=0
+		message="$( container_cli clean "${1}" 2>&1 >/dev/null )" || status=${?}
+		if [ -n "${message}" ]; then
+			printf >&2 '%s\n' "${message}"
+		fi
+		if [ $(( status )) -eq 0 ] || [ $(( attempt )) -ge 3 ]; then
+			exit ${status}
+		fi
+		case "${message}" in
+			*'
+'*) exit ${status} ;;
+			*'clean already in progress'*) : ;;
+			*) exit ${status} ;;
+		esac
+		attempt=$(( attempt + 1 ))
+		sleep 1
+	done
+)
+
 clean_running_containers() {
 	clean_container_ids=''
 	if ! clean_container_ids="$( container_cli list --quiet )"; then
@@ -1276,11 +1380,15 @@ clean_running_containers() {
 	)"
 	output "Reclaiming unused filesystem space from" \
 		"${clean_container_count} running container(s) ..."
-	# Apple container IDs cannot contain shell whitespace or glob characters.
-	# shellcheck disable=SC2086
-	if ! container_cli clean ${clean_container_ids}; then
-		die 'Unable to clean every running Apple container'
-	fi
+	while IFS= read -r clean_id; do
+		[ -n "${clean_id}" ] || continue
+		if ! clean_container "${clean_id}"; then
+			die "Unable to clean Apple container '${clean_id}'"
+		fi
+	done <<EOF
+${clean_container_ids}
+EOF
+	unset clean_id
 	output "Cleaned ${clean_container_count} running Apple container(s)"
 	unset clean_container_count clean_container_ids
 }
@@ -1652,6 +1760,15 @@ reset_container_data() {
 		reset_available_change_kib reset_df_target reset_kib reset_log_kib
 }
 
+# Check before any restart, not inside the forced recovery path.
+if { [ "${mode}" = 'start' ] || [ "${mode}" = 'restart' ]; } &&
+		[ -n "${CONTAINER_BUILDER_DEBUG:-}" ] && [ $(( builder_debug )) -eq 0 ] &&
+		version_at_least "${container_version}" "${APPLE_CONTAINER_BUILD_DEBUG_VERSION}"
+then
+	( unset CONTAINER_DEBUG; apple_builder_check_debug_off "${container_binary}" ) ||
+		die 'Cannot honour the requested builder debug opt-out'
+fi
+
 case "${mode}" in
 	'start')
 		if system_is_running; then
@@ -1663,7 +1780,11 @@ case "${mode}" in
 		else
 			start_system
 		fi
-		start_builder
+		if builder_is_running; then
+			output 'Builder already running; leaving its configuration unchanged'
+		else
+			start_builder
+		fi
 		;;
 	'restart')
 		if [ $(( system_was_running )) -eq 0 ] && ! system_is_running; then
@@ -1701,6 +1822,9 @@ fi
 if ! builder_is_running; then
 	die 'Final container builder status verification failed'
 fi
+if ! report_builder_settings; then
+	warn 'Builder is running but its effective settings could not be read'
+fi
 
 case "${mode}" in
 	'start')
@@ -1714,6 +1838,5 @@ output 'Network connectivity has not been tested; use --diagnose NAME to probe i
 output "Application root: ${verified_app_root}"
 output "Installation root: ${verified_install_root:-"<unknown>"}"
 output "Log root: ${verified_log_root:-"<macOS unified logging>"}"
-output "Builder resources: ${builder_cpus} CPUs, ${builder_memory} memory"
 
 # vi: set cc=80 sw=4 ts=4:

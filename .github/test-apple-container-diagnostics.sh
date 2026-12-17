@@ -100,10 +100,15 @@ TEST_CASE=old-version
 export TEST_VERSION=1.3.0
 run_case 1 '1.4.1 or later is required' --diagnose fixture
 unset TEST_VERSION
-for TEST_VERSION in '1.5.0' '1.6.0'; do
+for TEST_VERSION in '1.4.1' '1.5.0' '1.6.0' '1.6.1' '1.7.1' '1.8.0' '1.8.1'; do
 	export TEST_VERSION
 	TEST_CASE="version-${TEST_VERSION}"
 	run_case 0 'PASS: Guest outbound TCP' --diagnose fixture --port 8080
+	case "${TEST_VERSION}" in
+		1.8.0) [[ "${test_output}" != *'WARN:'* ]] ;;
+		1.8.1) [[ "${test_output}" == *'newer than the latest source-reviewed release 1.8.0'* ]] ;;
+		*) [[ "${test_output}" == *'1.8.0 or later is recommended for security fixes'* ]] ;;
+	esac
 done
 unset TEST_VERSION
 TEST_CASE=bad-port
@@ -140,6 +145,10 @@ wrapper = re.search(r"^container_cli\(\) \{\n.*?^\}", wrapper_source, re.M | re.
 assert wrapper is not None
 wrapper_script = wrapper.group() + r'''
 set -eu
+. "$1/common/container-engine-helpers.sh"
+shift
+builder_debug=$1
+shift
 container_binary='fixture'
 container_debug_option=$1
 shift
@@ -149,11 +158,11 @@ container_cli "$@"
 wrapper_environment = dict(os.environ)
 wrapper_environment.pop("CONTAINER_DEBUG", None)
 
-def check_wrapper(arguments, expected, *, debug=0, inherited=None):
+def check_wrapper(arguments, expected, *, debug=0, inherited=None, builder_debug=0):
     environment = dict(wrapper_environment)
     if inherited is not None:
         environment["CONTAINER_DEBUG"] = inherited
-    result = subprocess.run(["/bin/sh", "-c", wrapper_script, "sh", str(debug),
+    result = subprocess.run(["/bin/sh", "-c", wrapper_script, "sh", sys.argv[1], str(builder_debug), str(debug),
                              *arguments], capture_output=True, text=True,
                             env=environment, timeout=5)
     assert result.returncode == 0, result.stderr
@@ -162,11 +171,15 @@ def check_wrapper(arguments, expected, *, debug=0, inherited=None):
 for action in ("start", "stop", "status", "rm", "delete"):
     arguments = ["builder", action, "--help"]
     expected = ["builder", action, "--debug", "--help"]
+    if action == "start":
+        check_wrapper(arguments, expected, builder_debug=1)
+        expected = arguments
     check_wrapper(arguments, arguments)
     check_wrapper(arguments, expected, debug=1)
     check_wrapper(arguments, expected, inherited="1")
 check_wrapper(["build", "--file", "path with spaces", "."],
-              ["build", "--debug", "--file", "path with spaces", "."], debug=1)
+              ["build", "--file", "path with spaces", "."], debug=1)
+check_wrapper(["build", "."], ["build", "--debug", "."], builder_debug=1)
 check_wrapper(["system", "status"], ["--debug", "system", "status"], debug=1)
 check_wrapper(["exec", "fixture", "echo", "--debug"],
               ["--debug", "exec", "fixture", "echo", "--debug"], debug=1)

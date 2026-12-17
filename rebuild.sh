@@ -171,9 +171,7 @@ if [ $(( rebuildimgs )) -ne 1 ]; then
 	fi
 else  # if [ $(( rebuildimgs )) -eq 1 ]; then
 	if [ $(( skip )) -eq 1 ]; then
-		if ! container_engine_run "${_command}" image inspect \
-				"${build_name}:${override_tag}" >/dev/null 2>&1
-		then
+		if ! image_is_present "${build_name}:${override_tag}"; then
 			echo >&2 "WARN:  Option '--skip-build' is only valid with a" \
 				"pre-existing 'build' image"
 			echo >&2 "WARN:  Ignoring '--skip-build' and generating new" \
@@ -207,18 +205,14 @@ if [ "${rebuildutils:-"0"}" = '1' ]; then
 			exit 1
 		fi
 
-			if ! container_engine_run "${_command}" image inspect \
-				'localhost/dell-dsu:latest' >/dev/null 2>&1
-		then
+		if ! image_is_present 'localhost/dell-dsu:latest'; then
 			"${utils_basedir}"/docker-dell/dell.docker --dsu \
 					${IMAGE_ROOT:+"--root"} ${IMAGE_ROOT:+"${IMAGE_ROOT}"} \
 				>> "${log_dir}"/dell.dsu.log 2>&1 &
 			# shellcheck disable=SC3044
 			disown 2>/dev/null || :  # doesn't exist in POSIX sh :(
 		fi
-			if ! container_engine_run "${_command}" image inspect \
-				'localhost/dell-ism:latest' >/dev/null 2>&1
-		then
+		if ! image_is_present 'localhost/dell-ism:latest'; then
 			"${utils_basedir}"/docker-dell/dell.docker --ism \
 					${IMAGE_ROOT:+"--root"} ${IMAGE_ROOT:+"${IMAGE_ROOT}"} \
 				>> "${log_dir}"/dell.ism.log 2>&1 &
@@ -473,9 +467,7 @@ if [ "${pkgcache:-"0"}" = '1' ]; then  # {
 		} | tee "${log_dir}"/buildpkg.init.log
 
 		for image in 'localhost/gentoo-stage3' 'localhost/gentoo-init'; do
-			if container_engine_run "${_command}" image inspect \
-					"${image}:${override_tag}" >/dev/null 2>&1
-			then
+			if image_is_present "${image}:${override_tag}"; then
 				# shellcheck disable=SC2154
 				if [ "${_container_engine}" = 'container' ]; then
 					eval "$( # <- Syntax

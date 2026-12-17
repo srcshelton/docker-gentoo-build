@@ -50,26 +50,27 @@ php_replacement_2='\1-\3'
 #                localhost/service.dev-lang.php82 8.2.28-r1
 #                localhost/service.dev-lang.php-8.2.28-r1
 
+set -o pipefail
 images="$(
 	docker image list --noheading "${all[@]}"			|
 		{
 			if (( ${#all[@]} )); then
-				grep -- '^localhost/'
+				awk '/^localhost\//'
 			else
 				cat
 			fi
 		} 							|
 		sed -E "s|${php_pattern_1}|${php_replacement_1}|"		|
 		awk '{print $1}'						|
-		grep -v '<none>'						|
+		awk '!/<none>/'						|
 		sort								|
 		uniq -c								|
 		awk '( $1 > 1 ) { print $2 }'					|
 		while IFS= read -r name; do
 			if [[ -z "${latest}" ]]; then
-				docker image list "${name}"
+				docker image list "${name}" || exit ${?}
 			else
-				result="$( docker image list "${name}" )"
+				result="$( docker image list "${name}" )" || exit ${?}
 				if ! grep -qw "${latest}" <<<"${result}"; then
 					printf '%s\n' "${result}"
 				fi
@@ -92,7 +93,7 @@ images="$(
 			s/_(.)B$/ \1B/
 		'								|
 		sed -E "s|${php_pattern_2}|${php_replacement_2}|"
-)"
+)" || exit ${?}
 
 # Relocate headers to top of output...
 #printf '%s\n' "${images}" | tail -n 1

@@ -378,6 +378,9 @@ fi
 
 if (( installed )); then
 	service_list=1
+	installed_images="$( docker image list --noheading \
+		--format '{{.Repository}}-{{.Tag}}' 'localhost/service.' )" ||
+		die 'Cannot enumerate installed service images'
 
 	# shellcheck disable=SC2046  # We want word-splitting here...
 	set -- "${@}" $( xargs -n 1 echo <<<"$( # <- Syntax
@@ -395,8 +398,7 @@ if (( installed )); then
 
 		# Build list based on present images...
 		#
-		docker image list --noheading \
-				--format '{{.Repository}}-{{.Tag}}' 'localhost/service.' |
+		printf '%s\n' "${installed_images}" |
 			sort -k 1,1 |
 			grep -vx -- 'localhost/service.www-servers.web-content-latest' |
 			cut -d'.' -f 3- |
@@ -532,7 +534,7 @@ fi
 #	# Moved to common/run.sh!
 #}  # replace_flags
 
-images="$( docker image list --noheading "${IMAGE%":"*}" 2>&1 )"
+images="$( image_lookup "${IMAGE%":"*}" "${IMAGE##*:}" )" || die 'Cannot inspect build image'
 if ! grep -Eq -- "^(localhost/)?${IMAGE%":"*}" <<<"${images}"; then
 	die "svc stage: docker image '${IMAGE%":"*}' not found"
 fi
@@ -766,7 +768,8 @@ if [[ -z "${package_version:-}" ]]; then
 fi
 
 if (( force == 0 )); then
-	images="$( docker image list --noheading "service.${package_name}:${package_version}" 2>&1 )"
+	images="$( image_lookup "service.${package_name}:${package_version}" )" ||
+		die 'Cannot inspect service image'
 	if grep -q -- "service.${package_name}\s\+${package_version}\s" <<<"${images:-}"; then
 		note "Container image 'service.${package_name}:${package_version}' already exists - remove or use --force to rebuild"
 		exit 0
@@ -2160,9 +2163,8 @@ mkdir -p "${log_dir:="log"}" ||
 export log_dir
 
 images="$( # <- Syntax
-		docker image list --noheading \
-			"${container_prefix}.${package_name}:${package_version}" 2>&1
-	)"
+		image_lookup "${container_prefix}.${package_name}:${package_version}"
+	)" || die 'Cannot inspect service root image'
 if grep -q -- \
 		"${container_prefix}.${package_name}\s\+${package_version}\s" \
 			<<<"${images:-}"
